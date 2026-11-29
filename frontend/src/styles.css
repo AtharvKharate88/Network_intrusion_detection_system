@@ -493,3 +493,4 @@ tbody tr:hover td     { background: #F9FAFB; }
   .topbar        { padding: 14px 16px; }
   .stats-grid    { grid-template-columns: repeat(2, 1fr); }
 }
+.live-overview{background:white;padding:24px;border-radius:16px;margin-bottom:18px}.live-overview h2{padding:16px;border-radius:8px;font-size:26px}.live-overview .warning,.live-alert{background:#fff1e8;color:#762800}.live-overview .normal{background:#dcfce7;color:#14532d}.live-overview .idle{background:#eef2f7;color:#334155}.live-counts{display:flex;flex-wrap:wrap;gap:36px;margin:22px 0}.live-counts strong{display:block;font-size:22px}.live-overview small{color:#475569}.live-alert td:first-child{border-left:4px solid #b45309}

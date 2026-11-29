@@ -4,7 +4,9 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.db.database import SessionLocal
-from app.db.models import NetworkEvent
+from datetime import datetime, timezone
+from sqlalchemy import func
+from app.db.models import NetworkEvent, BehavioralAlert
 from app.schemas.event import EventCreate, EventResponse
 
 router = APIRouter(prefix="/api/events", tags=["Events"])
@@ -90,3 +92,46 @@ def event_stats(db: Session = Depends(get_db)):
         "normal_events": sum(event.predicted_class == "Normal" for event in events),
         "attack_distribution": distribution,
     }
+
+@router.get("/live")
+def live_summary(db: Session = Depends(get_db)):
+    live = NetworkEvent.flow_id.startswith("capture-live-")
+    events = select(NetworkEvent).where(live).order_by(NetworkEvent.id.desc())
+    newest = db.scalars(events.limit(20)).all()
+    flagged = db.scalars(events.where(NetworkEvent.alert.is_(True)).limit(1)).first()
+    scans = select(BehavioralAlert).where(BehavioralAlert.session_id.startswith("live-"))
+    scan = db.scalars(scans.order_by(BehavioralAlert.observed_at.desc()).limit(1)).first()
+    cutoff = datetime.now(timezone.utc).timestamp() - 60
+
+    def epoch(date):
+        return (date if date.tzinfo else date.replace(tzinfo=timezone.utc)).timestamp()
+
+    signals = []
+    if flagged:
+        signals.append((epoch(flagged.created_at), flagged.predicted_class + " (AI)"))
+    if scan:
+        signals.append((epoch(scan.observed_at), "Suspected PortScan (behavioral)"))
+    recent, label = max(signals, default=(0, None))
+    active = bool(newest and epoch(newest[0].created_at) >= cutoff)
+    windows = {e.flow_id.rsplit("-", 1)[0] for e in newest}
+    sessions = {prefix.split("-traffic_")[0].removeprefix("capture-") for prefix in windows}
+    associated = {}
+    if sessions:
+        files = {prefix.split("-traffic_", 1)[1] for prefix in windows if "-traffic_" in prefix}
+        for alert in db.scalars(scans.where(BehavioralAlert.session_id.in_(sessions),
+                BehavioralAlert.capture_file.in_(["traffic_" + f + ".pcap" for f in files]))):
+            prefix = "capture-" + alert.session_id + "-" + alert.capture_file.removesuffix(".pcap")
+            associated.setdefault(prefix, []).append(alert)
+    rows = []
+    for event in newest:
+        matches = associated.get(event.flow_id.rsplit("-", 1)[0], [])
+        related = any(a.source_ip == event.source_ip and a.destination_ip == event.destination_ip
+                      and event.destination_port in a.destination_ports for a in matches)
+        rows.append({**EventResponse.model_validate(event).model_dump(),
+                     "behavior": "Suspected PortScan (candidate)" if related else
+                                 "Suspected PortScan elsewhere in window" if matches else None})
+    return {"status": "Suspicious activity detected" if recent >= cutoff else
+                      "Network normal" if active else "Waiting for live traffic",
+            "total": db.scalar(select(func.count()).select_from(NetworkEvent).where(live)),
+            "flagged": db.scalar(select(func.count()).select_from(NetworkEvent).where(live, NetworkEvent.alert.is_(True))),
+            "latest": label, "events": rows}

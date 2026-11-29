@@ -70,3 +70,5 @@ dataset/
 *.pkl
 *.npy
 *.npz
+
+/NIDS_V3_3_Deployment/nids_multiclass_v3_3.ubj

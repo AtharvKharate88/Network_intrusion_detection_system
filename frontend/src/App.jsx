@@ -548,6 +548,7 @@ function ContextAssessments() {
 export default function App() {
   const [activeNav, setActiveNav] = useState("dashboard");
   const [events, setEvents]       = useState([]);
+  const [live, setLive] = useState(null);
   const [modelInfo, setModelInfo] = useState(null);
   const [stats, setStats]         = useState(null);
   const [evError, setEvError]     = useState("");
@@ -557,13 +558,15 @@ export default function App() {
 
   const fetchData = useCallback(async () => {
     try {
-      const [evRes, stRes, modelRes] = await Promise.all([
+      const [evRes, stRes, modelRes, liveRes] = await Promise.all([
         fetch(`${API_BASE}/api/events?limit=10`),
         fetch(`${API_BASE}/api/events/stats`),
         fetch(`${API_BASE}/api/model`),
+        fetch(`${API_BASE}/api/events/live`),
       ]);
-      if (!evRes.ok || !stRes.ok || !modelRes.ok) throw new Error("API error");
+      if (!evRes.ok || !stRes.ok || !modelRes.ok || !liveRes.ok) throw new Error("API error");
       const [evData, stData] = await Promise.all([evRes.json(), stRes.json()]);
+      setLive(await liveRes.json());
       setEvents(evData);
       setStats(stData);
       setModelInfo(await modelRes.json());
@@ -583,6 +586,8 @@ export default function App() {
 
   function handleNewPrediction() {
     setActiveNav("dashboard");
+    const details = panelRef.current?.closest("details");
+    if (details) details.open = true;
     setTimeout(() => panelRef.current?.scrollIntoView({ behavior: "smooth" }), 50);
   }
 
@@ -601,6 +606,24 @@ export default function App() {
       <div className="main-area">
         <TopBar onNewPrediction={handleNewPrediction} />
         <div className="page-content">
+          <section className="live-overview" aria-label="Live network monitor">
+            <h2 className={evError || !live ? "idle" : live.status === "Suspicious activity detected" ? "warning" : live.status === "Network normal" ? "normal" : "idle"} role="status">
+              {evError ? "Live status unavailable" : live?.status ?? "Connecting to monitor"}
+            </h2>
+            <small>Status covers the last 60 seconds of live reports</small>
+            <div className="live-counts">
+              <span>Live flows <strong>{live?.total ?? "—"}</strong></span>
+              <span>AI flagged <strong>{live?.flagged ?? "—"}</strong></span>
+              <span>Latest alert <strong>{live?.latest ?? "—"}</strong></span>
+            </div>
+            <h3>Live feed</h3>
+            <div className="table-wrap"><table><thead><tr><th>Time</th><th>Connection</th><th>AI prediction</th><th>Behavioral assessment</th></tr></thead>
+            <tbody>{live?.events.slice().sort((a, b) => Number(b.alert || !!b.behavior?.includes("(candidate)")) - Number(a.alert || !!a.behavior?.includes("(candidate)"))).map(e => <tr key={e.id} className={e.alert || e.behavior?.includes("(candidate)") ? "live-alert" : ""}>
+              <td>{fmtTime(e.created_at)}</td><td>{e.source_ip}:{e.source_port} → {e.destination_ip}:{e.destination_port}</td>
+              <td>{e.predicted_class} · {(100 * e.confidence).toFixed(1)}%</td><td>{e.behavior ?? "No reported assessment"}</td>
+            </tr>)}</tbody></table></div>
+          </section>
+          <details><summary>Model details, manual predictions and historical events</summary>
           <div className="card" style={{ marginBottom: 16 }}>
             <h2 className="card-title">Active Detection Model</h2>
             <p>{modelInfo?.model_type ?? "Loading model..."}</p>
@@ -649,6 +672,7 @@ export default function App() {
           <RecentTable events={events} loading={evLoading} error={evError} />
           <BehavioralAlerts />
           <ContextAssessments />
+          </details>
         </div>
       </div>
     </div>

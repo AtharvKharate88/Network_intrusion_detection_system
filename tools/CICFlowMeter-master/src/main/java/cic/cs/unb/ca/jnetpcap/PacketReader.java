@@ -41,7 +41,7 @@ public class PacketReader {
 	public PacketReader(String filename) {
 		super();	
 		this.readIP4 = true;
-		this.readIP6 = false;		
+		this.readIP6 = true;		
 		this.config(filename);
 	}
 	

@@ -89,12 +89,23 @@ public class BasicPacketInfo {
 	}
           
     
+    private static String formatAddress(byte[] address) {
+        try {
+            return java.net.InetAddress.getByAddress(address)
+                .getHostAddress();
+        } catch (java.net.UnknownHostException e) {
+            throw new IllegalArgumentException(
+                "Invalid IP address", e
+            );
+        }
+    }
+
     public String getSourceIP(){
-    	return FormatUtils.ip(this.src);
+    	return formatAddress(this.src);
     }
 
     public String getDestinationIP(){
-    	return FormatUtils.ip(this.dst);
+    	return formatAddress(this.dst);
     }
     
     

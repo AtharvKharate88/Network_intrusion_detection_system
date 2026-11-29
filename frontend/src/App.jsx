@@ -513,6 +513,38 @@ function BehavioralAlerts() {
 }
 
 
+function ContextAssessments() {
+  const [items, setItems] = useState([]);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    const controller = new AbortController();
+    async function refresh() {
+      try {
+        const response = await fetch(`${API_BASE}/api/context-assessments?limit=50`, {signal: controller.signal});
+        if (!response.ok) throw new Error("Context API unavailable");
+        setItems(await response.json()); setError("");
+      } catch (e) { if (!controller.signal.aborted) setError(e.message); }
+    }
+    refresh(); const timer = setInterval(refresh, 5000);
+    return () => { clearInterval(timer); controller.abort(); };
+  }, []);
+  return <div className="card" style={{marginTop:16}}>
+    <h2 className="card-title">Contextual incident assessments</h2>
+    <p>Suspected incidents, separate from raw AI flow predictions. Includes replay history.</p>
+    {error && <p>{error} (stored view may be stale)</p>}
+    {!items.length && !error && <p>No stored assessments.</p>}
+    {items.map(item => <div key={item.assessment_id} style={{marginTop:16}}>
+      <strong>Suspected {item.assessment}</strong>
+      <p>{item.behavioral_evidence.source_ip} → {item.behavioral_evidence.destination_ip}</p>
+      <p>Ports: {item.behavioral_evidence.destination_ports.join(", ")}</p>
+      <p>Session: {item.behavioral_evidence.session_id}</p>
+      <p>Raw AI candidates: {item.same_batch_ai_candidates.map(p => p.predicted_class).join(", ") || "None"}</p>
+      <p>AI type agreement: {item.same_batch_ai_candidates.length ? (item.ai_agrees_on_type ? "Yes" : "No") : "Unavailable"}</p>
+      <p className="sub-text">{item.association_scope}</p>
+    </div>)}
+  </div>;
+}
+
 export default function App() {
   const [activeNav, setActiveNav] = useState("dashboard");
   const [events, setEvents]       = useState([]);
@@ -616,6 +648,7 @@ export default function App() {
           </div>
           <RecentTable events={events} loading={evLoading} error={evError} />
           <BehavioralAlerts />
+          <ContextAssessments />
         </div>
       </div>
     </div>

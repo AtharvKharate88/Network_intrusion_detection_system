@@ -52,3 +52,13 @@ class PredictionResponse(BaseModel):
     alert: bool
     model_status: str
     confidence: float = Field(ge=0.0, le=1.0)
+
+
+class BatchPredictionRequest(BaseModel):
+    flows: list[PredictionRequest] = Field(min_length=1, max_length=128)
+
+    @model_validator(mode="after")
+    def unique_ids(self):
+        if len({row.flow_id for row in self.flows}) != len(self.flows):
+            raise ValueError("Duplicate flow IDs within batch")
+        return self

@@ -1,4 +1,5 @@
 
+import os
 import json
 from typing import Any
 from pathlib import Path
@@ -7,16 +8,50 @@ import numpy as np
 import xgboost as xgb
 
 
-# Resolve artifacts relative to the backend directory.
+# ============================================================
+# MODEL CONFIGURATION
+# ============================================================
+
 BACKEND_DIR = Path(__file__).resolve().parents[2]
 ARTIFACT_DIR = BACKEND_DIR / "artifacts"
 
-MODEL_PATH = ARTIFACT_DIR / "nids_multiclass_v2.json"
-METADATA_PATH = ARTIFACT_DIR / "nids_metadata_v2.json"
+MODEL_VERSION = os.getenv(
+    "NIDS_MODEL_VERSION", "v3.3"
+).strip().lower()
 
-# Load once when the service is imported.
-model = xgb.XGBClassifier(n_jobs=2)
-model.load_model(str(MODEL_PATH))
+if MODEL_VERSION == "v2":
+    MODEL_PATH = ARTIFACT_DIR / "nids_multiclass_v2.json"
+    METADATA_PATH = ARTIFACT_DIR / "nids_metadata_v2.json"
+
+elif MODEL_VERSION in ("v3.1", "v3.3"):
+    version_tag = MODEL_VERSION.replace(".", "_")
+    validation_dir = (
+        BACKEND_DIR.parent / "runtime" /
+        f"{version_tag}_validation"
+    )
+
+    MODEL_PATH = (
+        validation_dir / f"nids_multiclass_{version_tag}.ubj"
+    )
+    METADATA_PATH = (
+        validation_dir / f"nids_metadata_{version_tag}.json"
+    )
+
+else:
+    raise RuntimeError(
+        f"Unsupported NIDS model version: {MODEL_VERSION}"
+    )
+
+
+# ============================================================
+# ARTIFACT VALIDATION
+# ============================================================
+
+for path in (MODEL_PATH, METADATA_PATH):
+    if not path.is_file():
+        raise RuntimeError(
+            f"Missing model artifact: {path}"
+        )
 
 with METADATA_PATH.open("r", encoding="utf-8") as file:
     metadata = json.load(file)
@@ -25,16 +60,50 @@ FEATURES = metadata["features"]
 CLASS_NAMES = metadata["class_names"]
 REMOVED_FEATURES = metadata.get("removed_features", [])
 
-if model.get_booster().num_features() != len(FEATURES):
+
+# ============================================================
+# LOAD MODEL ONCE
+# ============================================================
+
+model = xgb.Booster()
+model.load_model(str(MODEL_PATH))
+
+# CPU inference optimized for local laptop deployment.
+model.set_param({
+    "device": "cpu",
+    "nthread": 2,
+})
+
+
+# ============================================================
+# MODEL CONTRACT VALIDATION
+# ============================================================
+
+if model.num_features() != len(FEATURES):
     raise RuntimeError(
         "Model feature count does not match metadata."
     )
 
 if len(FEATURES) != metadata["feature_count"]:
-    raise RuntimeError("Invalid metadata feature count.")
+    raise RuntimeError(
+        "Invalid metadata feature count."
+    )
 
-if model.n_classes_ != len(CLASS_NAMES):
-    raise RuntimeError("Model class count does not match metadata.")
+config = json.loads(model.save_config())
+
+model_class_count = int(
+    config["learner"]["learner_model_param"]["num_class"]
+)
+
+if model_class_count != len(CLASS_NAMES):
+    raise RuntimeError(
+        "Model class count does not match metadata."
+    )
+
+if metadata.get("class_count", len(CLASS_NAMES)) != len(CLASS_NAMES):
+    raise RuntimeError(
+        "Invalid metadata class count."
+    )
 
 if len(set(FEATURES)) != len(FEATURES):
     raise RuntimeError("Duplicate model features.")
@@ -45,15 +114,49 @@ if len(set(CLASS_NAMES)) != len(CLASS_NAMES):
 if "Normal" not in CLASS_NAMES:
     raise RuntimeError("Normal class is missing.")
 
+if MODEL_VERSION in ("v3.1", "v3.3") and "PortScan" not in CLASS_NAMES:
+    raise RuntimeError(
+        "PortScan class is missing from the selected V3 model."
+    )
 
-def predict_flow(features: dict[str, Any]) -> dict[str, Any]:
+if model.feature_names is not None:
+    if model.feature_names != FEATURES:
+        raise RuntimeError(
+            "Model feature ordering mismatch."
+        )
+
+objective = config["learner"]["objective"]["name"]
+
+if objective != "multi:softprob":
+    raise RuntimeError(
+        f"Unexpected model objective: {objective}"
+    )
+
+
+# ============================================================
+# MULTICLASS PREDICTION
+# ============================================================
+
+def _feature_vector(features):
     """Predict an attack category from named flow features."""
 
-    missing = [name for name in FEATURES if name not in features]
+    missing = [
+        name for name in FEATURES
+        if name not in features
+    ]
+
     if missing:
         raise ValueError(
             f"Missing {len(missing)} model features. "
             f"First missing features: {missing[:5]}"
+        )
+
+    if any(
+        isinstance(features[name], (bool, np.bool_))
+        for name in FEATURES
+    ):
+        raise ValueError(
+            "Boolean values are not valid model features."
         )
 
     try:
@@ -61,32 +164,52 @@ def predict_flow(features: dict[str, Any]) -> dict[str, Any]:
             [features[name] for name in FEATURES],
             dtype=np.float32,
         )
-    except (TypeError, ValueError) as exc:
+
+    except (TypeError, ValueError, OverflowError) as exc:
         raise ValueError(
             "All model features must be numeric."
         ) from exc
+
+    if values.shape != (len(FEATURES),):
+        raise ValueError(
+            "Each model feature must be a scalar numeric value."
+        )
 
     if not np.isfinite(values).all():
         raise ValueError(
             "Features must contain only finite numeric values."
         )
 
-    probabilities = model.predict_proba(values.reshape(1, -1))[0]
-    predicted_index = int(np.argmax(probabilities))
-    predicted_class = CLASS_NAMES[predicted_index]
-    confidence = float(probabilities[predicted_index])
+    return values
 
-    return {
-        "predicted_class": predicted_class,
-        "confidence": confidence,
-        "alert": predicted_class != "Normal",
-        "model_status": "loaded",
-        "probabilities": {
-            CLASS_NAMES[index]: float(probability)
-            for index, probability in enumerate(probabilities)
-        },
-    }
 
+def predict_flows(rows):
+    if not 1 <= len(rows) <= 128:
+        raise ValueError("Expected 1 to 128 flows.")
+    values = np.stack([_feature_vector(row) for row in rows])
+    output = model.predict(xgb.DMatrix(values, feature_names=FEATURES))
+    if (output.shape != (len(rows), len(CLASS_NAMES))
+            or not np.isfinite(output).all()
+            or np.any(output < 0) or np.any(output > 1)
+            or not np.allclose(output.sum(axis=1), 1, rtol=1e-5, atol=1e-6)):
+        raise RuntimeError("Invalid model output.")
+    results = []
+    for probabilities in output:
+        index = int(np.argmax(probabilities))
+        label = CLASS_NAMES[index]
+        results.append(dict(predicted_class=label, confidence=float(probabilities[index]),
+                            alert=label != "Normal", model_status="loaded",
+                            probabilities=dict(zip(CLASS_NAMES, map(float, probabilities)))))
+    return results
+
+
+def predict_flow(features):
+    return predict_flows([features])[0]
+
+
+# ============================================================
+# MODEL INFORMATION
+# ============================================================
 
 def model_info() -> dict[str, Any]:
     """Return the immutable model contract used by the API and dashboard."""
@@ -101,7 +224,16 @@ def model_info() -> dict[str, Any]:
         "features": FEATURES,
         "class_names": CLASS_NAMES,
         "removed_features": REMOVED_FEATURES,
-        "dataset": metadata.get("dataset"),
+        "dataset": metadata.get(
+            "dataset", metadata.get("datasets")
+        ),
         "training_rows": metadata.get("training_rows"),
         "testing_rows": metadata.get("testing_rows"),
+        "status": metadata.get("status", "unspecified"),
+        "independent_capture_test": metadata.get(
+            "independent_capture_test", False
+        ),
+        "evaluation_strategy": metadata.get(
+            "evaluation_strategy"
+        ),
     }

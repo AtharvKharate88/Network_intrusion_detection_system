@@ -1,5 +1,6 @@
 
 from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -58,18 +59,58 @@ def predict(
 
     try:
         db.commit()
-        db.refresh(db_event)
+        # The response uses the already computed values; no refresh query.
     except IntegrityError as exc:
         db.rollback()
-        raise HTTPException(
-            status_code=409,
-            detail="An event with this flow_id already exists.",
-        ) from exc
+        existing = db.scalar(select(NetworkEvent).where(
+            NetworkEvent.flow_id == request.flow_id
+        ))
+        if existing is None or any(
+            getattr(existing, field) != getattr(db_event, field)
+            for field in ("source_ip", "destination_ip", "source_port",
+                          "destination_port", "predicted_class", "alert")
+        ) or abs(existing.confidence - result["confidence"]) > 1e-6:
+            raise HTTPException(status_code=409, detail="Conflicting flow_id") from exc
+        # An identical stored result can acknowledge a retried request.
 
     return PredictionResponse(
-        flow_id=db_event.flow_id,
-        predicted_class=db_event.predicted_class,
-        alert=db_event.alert,
+        flow_id=request.flow_id,
+        predicted_class=result["predicted_class"],
+        alert=result["alert"],
         model_status=result["model_status"],
-        confidence=db_event.confidence,
+        confidence=result["confidence"],
     )
+
+
+from sqlalchemy.dialects.postgresql import insert
+from app.schemas.prediction import BatchPredictionRequest
+from app.services.predictor import predict_flows
+
+
+@router.post("/batch", response_model=list[PredictionResponse])
+def predict_batch(request: BatchPredictionRequest, db: Session = Depends(get_db)):
+    rows = [row.model_dump() for row in request.flows]
+    try:
+        results = predict_flows(rows)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    events = []
+    for row, result in zip(rows, results):
+        event = {k: row[k] for k in ("flow_id", "source_ip", "destination_ip", "source_port", "destination_port")}
+        for key in ("source_ip", "destination_ip"):
+            if event[key] is not None:
+                event[key] = str(event[key])
+        event.update({k: result[k] for k in ("predicted_class", "confidence", "alert")})
+        events.append(event)
+    try:
+        db.execute(insert(NetworkEvent).values(events).on_conflict_do_nothing(index_elements=["flow_id"]))
+        stored = {e.flow_id: e for e in db.scalars(select(NetworkEvent).where(NetworkEvent.flow_id.in_([e["flow_id"] for e in events])))}
+        for event in events:
+            existing = stored.get(event["flow_id"])
+            if existing is None or any(getattr(existing, k) != v for k, v in event.items() if k != "confidence") or abs(existing.confidence - event["confidence"]) > 1e-6:
+                raise HTTPException(status_code=409, detail="Conflicting flow_id")
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    return [PredictionResponse(flow_id=row["flow_id"], **{k: result[k] for k in ("predicted_class", "confidence", "alert", "model_status")}) for row, result in zip(rows, results)]

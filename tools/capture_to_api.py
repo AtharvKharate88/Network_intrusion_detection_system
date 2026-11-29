@@ -13,14 +13,15 @@ from pathlib import Path
 from datetime import datetime, timezone
 
 import requests
+from uuid import uuid4
 
 ROOT = Path(__file__).resolve().parent.parent
 FLOWMETER_DIR = ROOT / "tools" / "CICFlowMeter-master"
-METADATA_PATH = ROOT / "backend" / "artifacts" / "nids_metadata_v2.json"
 DEFAULT_OUTPUT_DIR = ROOT / "runtime" / "captures"
 sys.path.insert(0, str(ROOT))
 from tools.flow_adapter import adapt_flow
 from tools.scan_detector import PortScanDetector
+from tools.context_assessment import assess_scan
 
 
 def find_tshark(explicit_path: str | None) -> str:
@@ -202,40 +203,93 @@ def extract_flows(
     return flow_csv
 
 
-def send_predictions(flow_csv: Path, api_url: str, metadata_path: Path) -> None:
-    with metadata_path.open(encoding="utf-8") as file:
-        features = json.load(file)["features"]
-    with flow_csv.open(newline="", encoding="utf-8-sig") as file:
-        rows = list(csv.DictReader(file))
-    print(f"Sending {len(rows)} extracted flows to {api_url}...")
+def fetch_model_contract(api_url: str) -> dict:
+    endpoint = api_url.rstrip("/").rsplit("/", 1)[0] + "/model"
+    response = requests.get(endpoint, timeout=15)
+    response.raise_for_status()
+    contract = response.json()
+    features = contract["features"]
+    classes = contract["class_names"]
+    for names, count in ((features, contract["feature_count"]),
+                         (classes, contract["class_count"])):
+        if (not isinstance(names, list) or not names
+                or not all(isinstance(n, str) and n for n in names)
+                or len(names) != count or len(set(names)) != count):
+            raise RuntimeError("Invalid active model contract.")
+    if "Normal" not in classes or contract["time_unit"] != "microseconds":
+        raise RuntimeError("Unsupported model class or time-unit contract.")
+    print(f"Active model: {contract['model_version']} | "
+          f"{len(features)} features | {len(classes)} classes")
+    return contract
+
+
+def submit_prediction(session, api_url, payload):
+    """Retry transient failures with the same flow identity."""
+    for attempt in range(2):
+        try:
+            response = session.post(api_url, json=payload, timeout=(5, 30))
+            if response.status_code not in (502, 503, 504) or attempt == 1:
+                response.raise_for_status()
+                return response
+        except (requests.Timeout, requests.ConnectionError):
+            if attempt == 1:
+                raise
+        time.sleep(0.5)
+
+
+def send_predictions(flow_csv: Path, api_url: str, predictions=None) -> None:
+    contract = fetch_model_contract(api_url)
+    features = contract["features"]
+    print(f"Sending extracted flows to {api_url}...")
     succeeded = 0
     failed = 0
-    run_id = time.time_ns()
-    for index, row in enumerate(rows, start=1):
-        flow_id = f"capture-{run_id}-{index:04d}"
+    run_id = uuid4().hex
+    journal = flow_csv.with_name(flow_csv.name + f".{run_id}.failed.jsonl")
+    def failure(index, payload, exc):
+        nonlocal failed
+        failed += 1
+        with journal.open("a", encoding="utf-8") as log:
+            log.write(json.dumps(dict(row=index, payload=payload, error=str(exc), model_version=contract["model_version"])) + "\n")
+
+    def flush(session, batch):
+        nonlocal succeeded
+        if not batch:
+            return
         try:
-            mapped = adapt_flow(row, features, time_unit="microseconds")
-            payload = {
-                "flow_id": flow_id,
-                "source_ip": row.get("src_ip") or row.get("Src IP"),
-                "destination_ip": row.get("dst_ip") or row.get("Dst IP"),
-                "source_port": _optional_int(
-                    row.get("src_port") or row.get("Src Port")
-                ),
-                "destination_port": _optional_int(
-                    row.get("dst_port") or row.get("Dst Port")
-                ),
-                **mapped,
-            }
-            response = requests.post(api_url, json=payload, timeout=30)
-            if not response.ok:
-                raise RuntimeError(f"HTTP {response.status_code}: {response.text[:300]}")
-            succeeded += 1
-            print(f"[OK] {flow_id}: {response.json()['predicted_class']}")
+            results = submit_prediction(session, api_url.rstrip("/") + "/batch", {"flows": [p for _, p in batch]}).json()
+            if not isinstance(results, list) or len(results) != len(batch) or any(r.get("flow_id") != p["flow_id"] or r.get("predicted_class") not in contract["class_names"] for (_, p), r in zip(batch, results)):
+                raise RuntimeError("Unexpected batch response")
         except (ValueError, RuntimeError, requests.RequestException) as exc:
-            failed += 1
-            print(f"[ERROR] row {index}: {exc}")
+            for index, payload in batch:
+                failure(index, payload, exc)
+            raise RuntimeError("Batch submission failed; original CSV retained") from exc
+        for (_, payload), result in zip(batch, results):
+            if predictions is not None:
+                predictions.append({**{k: payload[k] for k in ("flow_id", "source_ip", "destination_ip", "source_port", "destination_port")}, "predicted_class": result["predicted_class"], "confidence": result["confidence"], "model_version": contract["model_version"]})
+        succeeded += len(batch)
+        print(f"[OK] Submitted {len(batch)} flows; total {succeeded}")
+        batch.clear()
+
+    with requests.Session() as session, flow_csv.open(newline="", encoding="utf-8-sig") as file:
+        batch = []
+        for index, row in enumerate(csv.DictReader(file), start=1):
+            try:
+                payload = dict(flow_id=f"capture-{run_id}-{index:04d}",
+                    source_ip=row.get("src_ip") or row.get("Src IP"),
+                    destination_ip=row.get("dst_ip") or row.get("Dst IP"),
+                    source_port=_optional_int(row.get("src_port") or row.get("Src Port")),
+                    destination_port=_optional_int(row.get("dst_port") or row.get("Dst Port")),
+                    **adapt_flow(row, features, time_unit="microseconds"))
+            except (ValueError, RuntimeError) as exc:
+                failure(index, None, exc)
+                continue
+            batch.append((index, payload))
+            if len(batch) >= 64:
+                flush(session, batch)
+        flush(session, batch)
     print(f"Completed: {succeeded} succeeded, {failed} failed.")
+    if failed:
+        raise RuntimeError(f"{failed} flow submissions failed; inspect the retained CSV.")
 
 
 def _optional_int(value: str | None) -> int | None:
@@ -274,12 +328,28 @@ def process_capture(
     heap: str,
     api_url: str,
     no_send: bool,
+    predictions=None,
 ) -> None:
     flow_csv = extract_flows(pcap, output_dir, flowmeter_dir, tshark, heap)
     print(f"Flow CSV: {flow_csv}")
     if not no_send:
-        send_predictions(flow_csv, api_url, METADATA_PATH)
+        send_predictions(flow_csv, api_url, predictions)
 
+
+
+def publish_assessment(assessment, api_url, output_dir, no_send):
+    from uuid import uuid5, NAMESPACE_URL
+    alert = assessment['behavioral_evidence']
+    identity = '|'.join(str(alert[k]) for k in ('session_id', 'source_ip', 'destination_ip', 'timestamp'))
+    assessment['assessment_id'] = 'context-' + uuid5(NAMESPACE_URL, identity).hex
+    with (output_dir / 'context_assessments.jsonl').open('a', encoding='utf-8') as log:
+        log.write(json.dumps(assessment) + '\n')
+    if not no_send:
+        try:
+            with requests.Session() as session:
+                submit_prediction(session, api_url.rsplit('/', 1)[0] + '/context-assessments', assessment)
+        except requests.RequestException as exc:
+            print(f'[ERROR] Context submission failed; retained locally: {exc}')
 
 
 def send_behavioral_alert(alert, api_url):
@@ -323,84 +393,19 @@ def send_behavioral_alert(alert, api_url):
     print("[OK] Behavioral alert stored in database")
 
 
-def continuous_capture(args, tshark, output_dir, capture_filter):
-    from uuid import uuid4
-
-    output_dir.mkdir(parents=True, exist_ok=True)
-
-    # Prepare the extractor before starting network monitoring.
-    build_flowmeter(args.flowmeter_dir.resolve())
-
-    session_dir = output_dir / f"session-{uuid4().hex[:12]}"
-    session_dir.mkdir()
-
-    scan_detector = PortScanDetector(
-        window_seconds=30,
-        min_ports=5
-    )
-
+def monitoring_worker(args, session_dir):
+    scan_detector = PortScanDetector(window_seconds=30, min_ports=5)
     behavioral_log = session_dir / "behavioral_alerts.jsonl"
-    behavioral_log.touch()
-
-
-    command = [
-        tshark,
-        "-i", args.interface,
-        "-F", "pcap",
-        "-b", f"duration:{args.duration}",
-        "-w", str(session_dir / "traffic.pcap"),
-    ]
-
-    if capture_filter:
-        command.extend(["-f", capture_filter])
-
-    print(f"Capture session: {session_dir}")
-    print("Continuous monitoring started. Press Ctrl+C to stop.")
-
-    process = subprocess.Popen(
-        command,
-        creationflags=subprocess.CREATE_NEW_PROCESS_GROUP
-        if os.name == "nt" else 0,
-        start_new_session=os.name != "nt"
-    )
-
-    processed = set()
-    failed_batches = set()
-    empty_batches = set()
-    stop_requested = False
-
-    def request_stop(signum, frame):
-        nonlocal stop_requested
-
-        if not stop_requested:
-            stop_requested = True
-
-            if process.poll() is None:
-                try:
-                    if os.name == "nt":
-                        process.send_signal(
-                            signal.CTRL_BREAK_EVENT
-                        )
-                    else:
-                        process.send_signal(signal.SIGINT)
-                except OSError as exc:
-                    print(f"[WARNING] Capture stop signal failed: {exc}")
-
-            print(
-                "\n[STOP] Shutdown requested. "
-                "Finishing current work...",
-                flush=True
-            )
-
-    previous_handler = signal.signal(
-        signal.SIGINT, request_stop
-    )
-
-    def process_ready(final=False):
+    stop_file = session_dir / "stop.request"
+    processed, failed_batches, empty_batches = set(), set(), set()
+    def record(pcap, status):
+        with (session_dir / "batch_status.jsonl").open("a", encoding="utf-8") as log:
+            log.write(json.dumps({"capture": pcap.name, "status": status}) + "\n")
+    def process_ready():
         files = sorted(session_dir.glob("traffic_*.pcap"))
 
         # The newest file is still being written.
-        ready = files if final else files[:-1]
+        ready = files[:-1]
 
         pending = [p for p in ready if p not in processed]
 
@@ -408,7 +413,7 @@ def continuous_capture(args, tshark, output_dir, capture_filter):
             print(f"[WARNING] Processing backlog: {len(pending)} batches")
 
         for pcap in pending:
-            if stop_requested and not final:
+            if stop_file.exists():
                 break
 
             print(f"[BATCH] Processing {pcap.name}")
@@ -418,8 +423,11 @@ def continuous_capture(args, tshark, output_dir, capture_filter):
                 print("[INFO] Empty capture batch skipped.")
                 empty_batches.add(pcap)
                 processed.add(pcap)
+                record(pcap, "empty")
                 continue
 
+            scan_alerts = []
+            predictions = []
             try:
                 scan_alerts = scan_detector.process_pcap(pcap)
 
@@ -465,82 +473,95 @@ def continuous_capture(args, tshark, output_dir, capture_filter):
                     args.heap,
                     args.api_url,
                     args.no_send,
+                    predictions,
                 )
             except Exception as exc:
                 failed_batches.add(pcap)
                 print(f"[ERROR] Batch processing failed: {exc}")
                 print(f"[INFO] Original capture retained: {pcap}")
 
+            for alert in scan_alerts:
+                assessment = assess_scan(alert, predictions)
+                publish_assessment(assessment, args.api_url, session_dir, args.no_send)
+                print(f"[ASSESSMENT] Suspected PortScan | AI candidates: {len(assessment['same_batch_ai_candidates'])} | AI type agreement: {assessment['ai_agrees_on_type']}")
             processed.add(pcap)
+            record(pcap, "failed" if pcap in failed_batches else "processed")
+
+    while not stop_file.exists():
+        process_ready()
+        time.sleep(0.2)
+
+
+def stop_process_tree(process):
+    if process.poll() is not None:
+        return
 
     try:
-        while not stop_requested:
-            if process.poll() is not None:
-                raise RuntimeError(
-                    f"TShark stopped unexpectedly: "
-                    f"{process.returncode}"
-                )
+        if os.name == "nt":
+            subprocess.run(
+                ["taskkill", "/PID", str(process.pid), "/T", "/F"],
+                timeout=5,
+                check=False,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL
+            )
+        else:
+            os.killpg(process.pid, signal.SIGKILL)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        print(f"[WARNING] Process tree cleanup: {exc}")
 
-            process_ready()
+    try:
+        if process.poll() is None:
+            process.kill()
+        process.wait(timeout=3)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        print(f"[WARNING] Process cleanup incomplete: {exc}")
 
-            if not stop_requested:
-                time.sleep(0.5)
 
+
+def continuous_capture(args, tshark, output_dir, capture_filter):
+    output_dir.mkdir(parents=True, exist_ok=True)
+    build_flowmeter(args.flowmeter_dir.resolve())
+    session_dir = output_dir / f"session-{uuid4().hex[:12]}"
+    session_dir.mkdir()
+    stop_file = session_dir / "stop.request"
+    command = [tshark, "-i", args.interface, "-F", "pcap", "-b",
+               f"duration:{args.duration}", "-w", str(session_dir / "traffic.pcap")]
+    if capture_filter:
+        command.extend(["-f", capture_filter])
+    group = dict(creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0,
+                 start_new_session=os.name != "nt")
+    capture = worker = None
+    print(f"Capture session: {session_dir}", flush=True)
+    print("Continuous monitoring started. Press Ctrl+C to stop.", flush=True)
+    try:
+        capture = subprocess.Popen(command, **group)
+        worker = subprocess.Popen([sys.executable, "-u", str(Path(__file__).resolve()),
+                                   *sys.argv[1:], "--worker-session", str(session_dir)], **group)
+        while not stop_file.exists():
+            if capture.poll() is not None or worker.poll() is not None:
+                raise RuntimeError("Capture or processing worker exited unexpectedly")
+            time.sleep(0.2)
+    except KeyboardInterrupt:
+        print("\n[STOP] Shutdown requested", flush=True)
     finally:
-        try:
-            print("[STOP] Stopping packet capture...")
-
-            if process.poll() is None:
-                try:
-                    if os.name == "nt":
-                        process.send_signal(
-                            signal.CTRL_BREAK_EVENT
-                        )
-                    else:
-                        process.send_signal(signal.SIGINT)
-
-                    process.wait(timeout=10)
-
-                except (OSError, subprocess.TimeoutExpired):
-                    print(
-                        "[WARNING] Graceful capture stop failed. "
-                        "Forcing termination."
-                    )
-                    process.terminate()
-
-                    try:
-                        process.wait(timeout=5)
-                    except subprocess.TimeoutExpired:
-                        process.kill()
-                        process.wait()
-
-            print("[STOP] Processing remaining capture files...")
-            process_ready(final=True)
-
-        finally:
-            signal.signal(signal.SIGINT, previous_handler)
-
-            all_files = set(
-                session_dir.glob("traffic_*.pcap")
-            )
-
-            completed = (
-                processed - failed_batches - empty_batches
-            )
-
-            print("\n--- MONITORING SUMMARY ---")
-            print(f"Capture files: {len(all_files)}")
-            print(f"Batches handled: {len(processed)}")
-            print(f"Extraction completed: {len(completed)}")
-            print(f"Failed batches: {len(failed_batches)}")
-            print(f"Empty batches: {len(empty_batches)}")
-            print(
-                f"Unprocessed batches: "
-                f"{len(all_files - processed)}"
-            )
-            print(f"Capture files retained in: {session_dir}")
-            print("Monitoring stopped.")
-
+        stop_file.touch()
+        if capture is not None and capture.poll() is None:
+            try:
+                capture.send_signal(signal.CTRL_BREAK_EVENT if os.name == "nt" else signal.SIGINT)
+                capture.wait(timeout=3)
+            except (OSError, subprocess.TimeoutExpired):
+                stop_process_tree(capture)
+        if worker is not None and worker.poll() is None:
+            try:
+                worker.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                stop_process_tree(worker)
+        print("--- MONITORING SUMMARY ---", flush=True)
+        print(f"Capture files retained: {len(list(session_dir.glob('traffic_*.pcap')))}")
+        print(f"Session: {session_dir}")
+        print("Unfinished batches retained; no shutdown backlog drain.")
+        print("Monitoring stopped.", flush=True)
 
 
 def main() -> None:
@@ -569,11 +590,15 @@ def main() -> None:
     parser.add_argument("--api-url", default="http://127.0.0.1:8000/api/predict")
     parser.add_argument(
         "--heap",
-        default="2g",
-        help="Maximum Java heap for CICFlowMeter (default: 2g).",
+        default="512m",
+        help="Maximum Java heap for CICFlowMeter (default: 512m).",
     )
     parser.add_argument("--no-send", action="store_true", help="Only create the flow CSV.")
+    parser.add_argument("--worker-session", type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.worker_session:
+        monitoring_worker(args, args.worker_session)
+        return
 
     output_dir = args.output_dir.resolve()
     capture_filter = build_capture_filter(
@@ -632,15 +657,18 @@ def main() -> None:
             print("Continuous capture stopped.")
         return
 
-    process_capture(
-        pcap,
-        output_dir,
-        args.flowmeter_dir.resolve(),
-        args.tshark,
-        args.heap,
-        args.api_url,
-        args.no_send,
-    )
+    output_dir.mkdir(parents=True, exist_ok=True)
+    alerts = PortScanDetector().process_pcap(pcap)
+    predictions = []
+    session_id = 'validation-replay-' + uuid4().hex[:12]
+    for alert in alerts:
+        alert.update(capture_file=pcap.name, session_id=session_id)
+    try:
+        process_capture(pcap, output_dir, args.flowmeter_dir.resolve(), args.tshark,
+                        args.heap, args.api_url, args.no_send, predictions)
+    finally:
+        for alert in alerts:
+            publish_assessment(assess_scan(alert, predictions), args.api_url, output_dir, args.no_send)
 
 
 if __name__ == "__main__":

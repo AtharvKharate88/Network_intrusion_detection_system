@@ -42,7 +42,7 @@ export default function DemoPanel({ api }) {
 
   return <section className="live-overview">
     <h2>Two-laptop test page</h2>
-    <p>Live HTTP counts actual packets to the test page. Recorded attack buttons use saved dataset rows; their AI results appear in historical predictions, never in the live feed. Start Live network capture above to classify actual adapter traffic.</p>
+    <p>Live HTTP counts actual packets to the test page. Recorded attack buttons use saved dataset rows; their AI results appear in historical predictions, never in the live feed. Start live capture in Settings to classify actual adapter traffic.</p>
     {state.url ? <p>Open on laptop B · <a href={state.url}>{state.url}</a></p> : <>
       <label>A’s LAN address <select value={address} onChange={e => setAddress(e.target.value)}>
         {options.addresses.map(ip => <option key={ip}>{ip}</option>)}

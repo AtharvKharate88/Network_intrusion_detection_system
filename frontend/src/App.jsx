@@ -117,7 +117,7 @@ function Sidebar({ active, onNav }) {
       </div>
       <nav className="sidebar-nav">
         {NAV.map(({ id, label, Ic }) => (
-          <button key={id} className={"nav-item" + (active === id ? " nav-active" : "")} onClick={() => onNav(id)}>
+          <button key={id} className={"nav-item" + (active === id ? " nav-active" : "")} aria-current={active === id ? "page" : undefined} onClick={() => onNav(id)}>
             <Ic /><span>{label}</span>
           </button>
         ))}
@@ -200,7 +200,7 @@ function PredictionPanel({ onResult }) {
       });
       if (!res.ok) {
         const e = await res.json().catch(() => ({}));
-        throw new Error(e.detail || `Server error ${res.status}`);
+        throw new Error(Array.isArray(e.detail) ? e.detail.map(item => item.msg).join("; ") : e.detail || `Server error ${res.status}`);
       }
       onResult(await res.json());
       setStatus("idle");
@@ -223,6 +223,7 @@ function PredictionPanel({ onResult }) {
 
       </div>
       <textarea
+        aria-label="Flow JSON"
         className="json-area"
         placeholder="Paste JSON flow features here, or load a sample above…"
         value={json}
@@ -297,7 +298,7 @@ function RecentTable({ events, loading, error }) {
             <tr><th>Time</th><th>Flow ID</th><th>Source</th><th>Destination</th><th>Predicted Class</th><th>Model Score</th><th>Origin</th><th>Status</th></tr>
           </thead>
           <tbody>
-            {events.slice(0, 10).map((ev) => (
+            {events.map((ev) => (
               <tr key={ev.id}>
                 <td><span className="mono">{fmtTime(ev.created_at)}</span><br /><span className="sub-text">{fmtDate(ev.created_at)}</span></td>
                 <td className="mono truncate">{ev.flow_id}</td>
@@ -531,11 +532,18 @@ export default function App() {
   const [evLoading, setEvLoading] = useState(true);
   const [result, setResult]       = useState(null);
   const panelRef = useRef(null);
+  const [predictionFocus, setPredictionFocus] = useState(0);
+  const [historyQuery, setHistoryQuery] = useState("");
+
+  useEffect(() => {
+    window.scrollTo({ top: 0, behavior: "instant" });
+    if (activeNav === "predictions") panelRef.current?.querySelector("textarea")?.focus({ preventScroll: true });
+  }, [activeNav, predictionFocus]);
 
   const fetchData = useCallback(async () => {
     try {
       const [evRes, stRes, modelRes, liveRes] = await Promise.all([
-        fetch(`${API_BASE}/api/events?limit=10`),
+        fetch(`${API_BASE}/api/events?limit=100`),
         fetch(`${API_BASE}/api/events/stats`),
         fetch(`${API_BASE}/api/model`),
         fetch(`${API_BASE}/api/events/live`),
@@ -561,10 +569,8 @@ export default function App() {
   }, [fetchData]);
 
   function handleNewPrediction() {
-    setActiveNav("dashboard");
-    const details = panelRef.current?.closest("details");
-    if (details) details.open = true;
-    setTimeout(() => panelRef.current?.scrollIntoView({ behavior: "smooth" }), 50);
+    setActiveNav("predictions");
+    setPredictionFocus(value => value + 1);
   }
 
   function handleResult(data) {
@@ -582,7 +588,9 @@ export default function App() {
       <div className="main-area">
         <TopBar onNewPrediction={handleNewPrediction} />
         <div className="page-content">
-          <LiveCapturePanel api={API_BASE} />
+          <h1 className="page-title">{NAV.find(item => item.id === activeNav).label}</h1>
+          <section hidden={activeNav !== "dashboard"} aria-label="Dashboard view">
+          <button className="btn-sample" onClick={() => setActiveNav("settings")}>Configure live capture</button>
           <DemoPanel api={API_BASE} />
           <section className="live-overview" aria-label="Live network monitor">
             <h2 className={evError || !live ? "idle" : live.status === "Suspicious activity detected" ? "warning" : live.status === "Network normal" ? "normal" : "idle"} role="status">
@@ -602,7 +610,15 @@ export default function App() {
               <td>{e.predicted_class} · {(100 * e.confidence).toFixed(1)}%</td>
             </tr>)}{(!live?.events.length || evError) && <tr><td colSpan="3">{evError ? "Cannot refresh live predictions. Check the API connection." : "No live predictions received in the last 60 seconds. Start capture on the adapter carrying your traffic."}</td></tr>}</tbody></table></div>
           </section>
-          <details><summary>Model details, manual predictions and historical events</summary>
+          </section>
+          <section hidden={activeNav !== "settings"} aria-label="Settings view">
+          <LiveCapturePanel api={API_BASE} />
+          <div className="card" style={{ marginBottom: 16 }}>
+            <h2 className="card-title">API connection</h2>
+            <p>{API_BASE}</p>
+            <p role="status">{evError ? `Connection error: ${evError}` : evLoading ? "Connecting…" : "Connected · dashboard refreshes every 5 seconds"}</p>
+            <button className="btn-sample" onClick={fetchData}>Check connection</button>
+          </div>
           <div className="card" style={{ marginBottom: 16 }}>
             <h2 className="card-title">Active Detection Model</h2>
             <p>{modelInfo?.model_type ?? "Loading model..."}</p>
@@ -616,15 +632,13 @@ export default function App() {
               Dashboard statistics include historical and replayed events.
             </p>
           </div>
+          </section>
+          <section hidden={activeNav !== "history"} aria-label="History view">
           <div className="stats-grid">
             <StatCard label="All Stored Predictions" value={stats?.total_events}  Ic={ActivityIcon} iconBg="#EFF6FF" iconColor="#3B82F6" valueColor="#1D4ED8" />
             <StatCard label="Flagged Flows"  value={stats?.total_alerts}  Ic={AlertIcon}    iconBg="#FEF2F2" iconColor="#EF4444" valueColor="#B91C1C" />
             <StatCard label="Normal Traffic"    value={stats?.normal_events} Ic={CheckIcon}    iconBg="#F0FDF4" iconColor="#22C55E" valueColor="#15803D" />
             <StatCard label="Observed Alert Rate" value={alertRate}            Ic={BarIcon}      iconBg="#F5F3FF" iconColor="#8B5CF6" valueColor="#6D28D9" />
-          </div>
-          <div className="two-col" ref={panelRef}>
-            <PredictionPanel onResult={handleResult} />
-            <ResultCard result={result} />
           </div>
           <div className="card" style={{ marginBottom: 16 }}>
             <h2 className="card-title">Historical Classification Distribution</h2>
@@ -648,9 +662,19 @@ export default function App() {
                 </div>
               ))}
           </div>
-          <RecentTable events={events} loading={evLoading} error={evError} />
+          <label className="history-search">Search latest 100 predictions
+            <input type="search" value={historyQuery} onChange={e => setHistoryQuery(e.target.value)} placeholder="Flow ID, class, or IP address" />
+          </label>
+          <RecentTable events={events.filter(event => [event.flow_id, event.predicted_class, event.source_ip, event.destination_ip].some(value => String(value ?? "").toLowerCase().includes(historyQuery.toLowerCase())))} loading={evLoading} error={evError} />
           <BehavioralAlerts />
-          </details>
+          </section>
+          <section hidden={activeNav !== "predictions"} aria-label="Predictions view">
+          <p className="view-description">Submit a saved sample or your own flow features to the active model. Results are saved in History.</p>
+          <div className="two-col" ref={panelRef}>
+            <PredictionPanel onResult={handleResult} />
+            <ResultCard result={result} />
+          </div>
+          </section>
         </div>
       </div>
     </div>

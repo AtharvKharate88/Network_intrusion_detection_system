@@ -4,7 +4,7 @@ The dashboard has two separate input paths. Dataset buttons do not generate atta
 
 ## Live capture
 
-1. Open the dashboard and select your Wi-Fi or Ethernet adapter in **Live network capture**. Choose loopback only for traffic between programs on this laptop.
+1. Open Settings and select your Wi-Fi or Ethernet adapter in **Live network capture**. Choose loopback only for traffic between programs on this laptop.
 2. **Start live capture** calls `POST /api/capture/start` in `backend/app/api/capture.py`.
 3. That starts `.venv-flow/Scripts/python.exe tools/live_monitor.py`. TShark listens on the selected interface and closes a PCAP window every 10 seconds under `runtime/live/live-<session>/`.
 4. `tools/capture_to_api.py` runs the bundled Java CICFlowMeter to extract flows. `tools/flow_adapter.py` maps the extracted columns to the active model's feature contract from `GET /api/model`.
@@ -34,7 +34,7 @@ From the repository root, in two terminals:
 npm.cmd --prefix frontend run dev -- --host 127.0.0.1 --port 5173 --strictPort
 ```
 
-Open http://127.0.0.1:5173 and select the live adapter. Wireshark/TShark, Npcap, the flow environment, and the bundled Java extractor are required. The dashboard capture controls are local-only and manage the worker they start; independently started CLI workers are not controlled by those buttons.
+Open http://127.0.0.1:5173 and select the live adapter in Settings. Wireshark/TShark, Npcap, the flow environment, and the bundled Java extractor are required. The dashboard capture controls are local-only and manage the worker they start; independently started CLI workers are not controlled by those buttons.
 
 Verification commands:
 
@@ -42,3 +42,7 @@ Verification commands:
 .\backend\.venv\Scripts\python.exe tests/test_live_feed.py
 npm.cmd --prefix frontend run build
 ```
+
+## Dashboard navigation
+
+Dashboard shows the live feed and two-laptop test page. Predictions (also opened by New Prediction) contains the JSON form and latest result. History shows aggregates, the latest 100 predictions with a search box, and behavioral alerts. Settings contains capture controls, API connection status, and the active model contract. Switching views preserves an unfinished prediction.

@@ -3,19 +3,26 @@ import React, { useCallback, useEffect, useState } from "react";
 export default function DemoPanel({ api }) {
   const [addresses, setAddresses] = useState([]);
   const [address, setAddress] = useState("");
-  const [port, setPort] = useState(8080);
+  const [port, setPort] = useState(8088);
   const [state, setState] = useState({});
   const [error, setError] = useState("");
   const [pending, setPending] = useState(false);
   const call = useCallback(async (path, init) => {
     const response = await fetch(api + "/api/demo" + path, init);
     const data = await response.json();
-    if (!response.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Lab request failed");
+    if (!response.ok) {
+      const detail = data.detail;
+      throw new Error(Array.isArray(detail) ? detail.map(item => `${item.loc?.slice(-1)[0] ?? "request"}: ${item.msg}`).join("; ") : detail || "Lab request failed");
+    }
     return data;
   }, [api]);
   useEffect(() => {
     let active = true, refreshing = false;
-    call("/options").then(data => { if (active) setAddresses(data.addresses); })
+    call("/options").then(data => {
+      if (!active) return;
+      setAddresses(data.addresses);
+      setAddress(current => current || data.addresses.find(ip => ip.startsWith("192.168.")) || data.addresses.find(ip => !ip.startsWith("127.")) || "");
+    })
       .catch(e => { if (active) setError(e.message); });
     const refresh = async () => {
       if (refreshing) return;

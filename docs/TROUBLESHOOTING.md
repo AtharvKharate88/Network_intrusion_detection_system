@@ -6,6 +6,10 @@ This page records the issues seen while bringing up the Laptop A/B demo and what
 
 The dashboard sends A's LAN `address` and page `port`. A 422 that says `interface` is missing means the backend process is serving an older API schema than the current workspace. Stop the stale Uvicorn process, start FastAPI from this repository's `backend` code, and hard-refresh the frontend. Check `http://127.0.0.1:8000/openapi.json` or `/docs` to confirm `/api/demo/start` accepts `address` and `port`. Make sure only one backend owns port `8000`.
 
+## `/api/predict/batch` returns 500 while `/api/health` says healthy
+
+The earlier health endpoint only reported that FastAPI was running; it did not check the database. The current endpoint also runs a SQLite `SELECT 1` and reports the SQLite file path. If the error mentions Neon/PostgreSQL quota, a stale backend process is still serving requests. Stop capture, stop all old Uvicorn terminals, then launch one backend from the current repository code. Check `http://127.0.0.1:8000/api/health` and `/api/events/stats` before starting capture again. Failed windows are retained as `.failed`; they are not automatically retried, so start a new capture/test after the backend is healthy.
+
 ## The test page cannot bind its port
 
 `Could not bind the test page (PermissionError)` usually means the selected address/port is unavailable or permission is denied. The previous `8080` choice was occupied on this machine; the current UI defaults to `8088`. Keep the A LAN address, choose another unused port, and retry. Do not kill an unknown process just to reclaim a port.
@@ -56,7 +60,7 @@ Use the complete current pairing link and paste it into the helper on B. The hel
 
 ## Predictions/history disagree across restarts
 
-The API stores data in the database selected at startup. Without `DATABASE_URL`, it uses `backend/nids.db`; if a remote database configured in `backend/.env` cannot connect at startup, it logs a fallback and uses the same local SQLite file. Check the backend startup output and active database before comparing History counts.
+The API is SQLite-only. It uses `backend/nids.db` by default and ignores non-SQLite `DATABASE_URL` values, so a Neon quota limit no longer blocks startup. Restart the backend after updating the code. Existing cloud records remain in Neon and are not imported into the local SQLite file.
 
 ## What is not yet verified
 

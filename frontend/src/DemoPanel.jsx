@@ -62,7 +62,7 @@ export default function DemoPanel({ api }) {
       <p>HTTP tests run in B’s browser. For TCP/UDP tests, download and open the helper on B and paste this link. The page controls every test.</p>
     </div>}
     {error && <p role="alert">{error}</p>}
-    {!!state.runs?.length && <div className="table-wrap"><table><thead><tr><th>Client</th><th>Live scenario</th><th>Service</th><th>Capture</th><th>Detection</th></tr></thead><tbody>
+    {!!state.runs?.length && <div className="table-wrap"><table><thead><tr><th>Client</th><th>Live scenario</th><th>Service</th><th>Capture</th><th>Model label check · not validation</th></tr></thead><tbody>
       {state.runs.map(run => <tr key={run.id}><td>{run.client}</td><td>{run.scenario}</td><td>{run.state} · {run.requests} exchanges{run.errors.length ? ' · '+run.errors.join('; ') : ''}</td><td>{run.capture}</td><td>{run.detection}</td></tr>)}
     </tbody></table></div>}
     {!!state.results?.length && <details><summary>Recorded dataset / PCAP results</summary><table><thead><tr><th>Requested by</th><th>Recorded test</th><th>Result</th></tr></thead><tbody>{state.results.map((row,i)=><tr key={i}><td>{row.client}</td><td>{row.label??row.case}</td><td>{row.result}</td></tr>)}</tbody></table></details>}

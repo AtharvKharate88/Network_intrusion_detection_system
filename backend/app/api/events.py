@@ -134,8 +134,16 @@ def live_summary(db: Session = Depends(get_db)):
                      "created_at": event.created_at if event.created_at.tzinfo else event.created_at.replace(tzinfo=timezone.utc),
                      "behavior": "Suspected PortScan (candidate)" if related else
                                  "Suspected PortScan elsewhere in window" if matches else None})
-    return {"status": "Suspicious activity detected" if recent >= cutoff else
-                      "Network normal" if active else "Waiting for live traffic",
+    status = (
+        "AI prediction signal observed"
+        if recent >= cutoff and label and label.endswith("(AI)")
+        else "Behavioral scan signal observed"
+        if recent >= cutoff
+        else "Flows received; no non-Normal AI prediction or scan signal"
+        if active
+        else "Waiting for live traffic"
+    )
+    return {"status": status,
             "total": db.scalar(select(func.count()).select_from(NetworkEvent).where(live)),
             "flagged": db.scalar(select(func.count()).select_from(NetworkEvent).where(live, NetworkEvent.alert.is_(True))),
             "latest": label if recent >= cutoff else None,

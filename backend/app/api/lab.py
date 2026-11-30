@@ -224,9 +224,9 @@ class Run:
             elif not labels:
                 detection = 'waiting for captured predictions'
             elif expected in labels:
-                detection = 'matching prediction observed; repeated validation still required'
+                detection = 'expected model label appeared on a matching live flow; this is not detection validation'
             else:
-                detection = 'mismatch: ' + ', '.join(labels)
+                detection = 'expected label ' + expected + '; matching live flow labels: ' + ', '.join(labels)
             result = dict(id=self.id, scenario=expected, client=self.client,
                           started_at=self.started.isoformat(), state=self.state,
                           mode=SCENARIOS[expected][0], requests=self.requests,

@@ -1,7 +1,10 @@
 from fastapi import FastAPI
+from fastapi import HTTPException
 from contextlib import asynccontextmanager
 import asyncio
 from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.api.events import router as events_router
 from app.api.capture import router as capture_router
@@ -9,10 +12,10 @@ from app.api.demo import DASHBOARD_ORIGINS, router as demo_router
 from app.api.context import router as context_router
 from app.api.predict import router as predict_router
 from app.api.behavioral import router as behavioral_router
-from app.db.database import Base, engine
+from app.db.database import Base, DATABASE_PATH, engine, initialize_database
 import app.db.models
 
-Base.metadata.create_all(bind=engine)
+initialize_database(Base)
 
 @asynccontextmanager
 async def lifespan(app):
@@ -56,9 +59,16 @@ def root():
 
 @app.get("/api/health")
 def health_check():
+    try:
+        with engine.connect() as connection:
+            connection.execute(text("SELECT 1"))
+    except SQLAlchemyError as exc:
+        raise HTTPException(status_code=503, detail="SQLite database is unavailable") from exc
     return {
         "status": "healthy",
         "service": "nids-backend",
+        "database": "SQLite",
+        "database_path": str(DATABASE_PATH),
     }
 
 

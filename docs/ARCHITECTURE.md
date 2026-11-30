@@ -66,10 +66,11 @@ Dataset labels describe their source rows; the active model independently predic
 
 - `GET /api/model` is the runtime source of truth for model version, feature order, classes, and evaluation metadata.
 - `backend/app/services/predictor.py` chooses v3.3 only when both v3.3 model and metadata artifacts are present; otherwise it uses bundled v2 unless `NIDS_MODEL_VERSION` selects another installed version. The current checkout has the bundled v2 artifacts and no `runtime/v3_3_validation` artifact directory.
-- The bundled v2 model has 36 features and 12 classes including `Normal`. It uses `multi:softprob`; `confidence` is the winning class probability. The current code sets `alert=true` for every winning class other than `Normal`; it does not apply a confidence threshold.
+- The bundled v2 model has 36 features and 12 classes including `Normal`. It uses `multi:softprob`; `confidence` is the winning class probability, not a calibrated probability of an attack. The API's legacy `alert=true` field means only that the winning class is non-`Normal`; it does not mean an attack was confirmed. No confidence threshold is applied because independent capture validation is not available to justify one.
 - Bundled v2 metadata reports test balanced accuracy `0.5519`, attack-type accuracy `0.7220`, and `independent_capture_test: false`. Treat class labels as experimental, especially on traffic unlike the training data.
-- The API reads `backend/.env`. Without `DATABASE_URL`, it uses `backend/nids.db` (SQLite); if a configured remote database cannot connect at startup, it logs a fallback and uses that SQLite file. The active database determines what appears in History and aggregate counts.
-- The dashboard's contextual incident assessment was removed. Flow classification and the behavioral scan detector remain separate signals.
+- The API is SQLite-only. By default it uses `backend/nids.db`; a non-SQLite `DATABASE_URL` is ignored. A SQLite URL may be supplied for isolated local tests. History and aggregate counts come only from the selected SQLite file; cloud database rows are not copied or queried.
+- The dashboard presents non-`Normal` model outputs as AI predictions and scan-rule matches separately as suspected behavioral scan evidence. Neither is presented as a confirmed incident; flow classification and the behavioral scan detector remain separate signals.
+- The live API status describes whether an AI or scan signal was observed, whether flows arrived without either signal, or whether it is waiting for live flows. A window without alerts is not described as a normal or clean network.
 
 ## Main implementation files
 

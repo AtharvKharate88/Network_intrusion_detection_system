@@ -253,15 +253,15 @@ function ResultCard({ result }) {
       </div>
     );
   }
-  const isAttack = result.alert;
+  const isNonNormalPrediction = result.alert;
   return (
-    <div className={"card result-card " + (isAttack ? "result-attack" : "result-safe")}>
+    <div className={"card result-card " + (isNonNormalPrediction ? "result-prediction" : "result-safe")}>
       <div className="card-header">
-        <ShieldIcon size={18} color={isAttack ? "#EF4444" : "#22C55E"} />
+        <ShieldIcon size={18} color={isNonNormalPrediction ? "#2563EB" : "#22C55E"} />
         <h2 className="card-title">Prediction Result</h2>
       </div>
-      {isAttack
-        ? <div className="result-badge result-badge-attack">⚠️ Suspected Attack: <strong>{result.predicted_class}</strong></div>
+      {isNonNormalPrediction
+        ? <div className="result-badge result-badge-prediction">AI prediction · non-Normal: <strong>{result.predicted_class}</strong></div>
         : <div className="result-badge result-badge-safe">✅ Predicted Normal Traffic</div>
       }
       <div className="result-meta">
@@ -318,7 +318,7 @@ function RecentTable({ events, loading, error }) {
                   : ev.flow_id.startsWith("csv-flow-")
                     ? "CSV replay"
                     : "Manual / other"}</td>
-                <td><span className={"badge " + (ev.alert ? "badge-attack" : "badge-normal")}>{ev.alert ? "Alert" : "Normal"}</span></td>
+                <td><span className={"badge " + (ev.alert ? "badge-prediction" : "badge-normal")}>{ev.alert ? "AI prediction" : "Predicted normal"}</span></td>
               </tr>
             ))}
             {!loading && events.length === 0 && <tr><td colSpan="8" className="td-empty">No predictions yet — run your first one above.</td></tr>}
@@ -577,12 +577,23 @@ export default function App() {
     fetchData();
   }
 
-  const alertRate = stats && stats.total_events > 0
+  const nonNormalPredictionRate = stats && stats.total_events > 0
     ? ((stats.total_alerts / stats.total_events) * 100).toFixed(1) + "%"
     : "—";
-  const attackFlows = (evError ? [] : live?.events ?? [])
-    .filter(event => event.predicted_class !== "Normal"
-      || event.behavior === "Suspected PortScan (candidate)");
+  const liveEvents = evError ? [] : live?.events ?? [];
+  const aiPredictions = liveEvents.filter(event => event.predicted_class !== "Normal");
+  const scanCandidates = liveEvents.filter(event =>
+    event.behavior === "Suspected PortScan (candidate)"
+  );
+  const liveStatus = evError
+    ? "Live status unavailable"
+    : !live
+      ? "Connecting to monitor"
+      : live.latest
+        ? `Recent signal: ${live.latest}`
+        : live.total > 0
+          ? "No non-Normal AI predictions or scan alerts in the last 60 seconds"
+          : "Waiting for live traffic";
 
   return (
     <div className="app-shell">
@@ -595,33 +606,44 @@ export default function App() {
           <LiveCapturePanel api={API_BASE} />
           <DemoPanel api={API_BASE} />
           <section className="live-overview" aria-label="Live network monitor">
-            <h2 className={evError || !live ? "idle" : live.status === "Suspicious activity detected" ? "warning" : live.status === "Network normal" ? "normal" : "idle"} role="status">
-              {evError ? "Live status unavailable" : live?.status ?? "Connecting to monitor"}
+            <h2 className={evError || !live ? "idle" : live.latest ? "warning" : "idle"} role="status">
+              {liveStatus}
             </h2>
-            <small>Rows and counts cover the last 60 seconds of received live predictions. Stored samples are excluded.</small>
+            <small>These are recent flow predictions and behavioral signals, not confirmed attacks. Rows and counts cover the last 60 seconds; stored samples are excluded.</small>
             <div className="live-counts">
               <span>Live flows (60s) <strong>{live?.total ?? "—"}</strong></span>
-              <span>AI flagged (60s) <strong>{live?.flagged ?? "—"}</strong></span>
-              <span>Latest alert <strong>{live?.latest ?? "—"}</strong></span>
+              <span>Non-Normal AI predictions (60s) <strong>{live?.flagged ?? "—"}</strong></span>
+              <span>Latest signal <strong>{live?.latest ?? "None"}</strong></span>
             </div>
             <p>Last received: {live?.last_report_at ? new Date(live.last_report_at).toLocaleString() : "None"}</p>
             <h3>Live feed · newest first</h3>
-            <div className="table-wrap"><table><thead><tr><th>Time</th><th>Connection</th><th>AI prediction</th></tr></thead>
-            <tbody>{(evError ? [] : live?.events ?? []).map(e => <tr key={e.id} className={e.alert || e.behavior?.includes("(candidate)") ? "live-alert" : ""}>
+            <div className="table-wrap"><table><thead><tr><th>Time</th><th>Connection</th><th>AI prediction · uncalibrated score</th></tr></thead>
+            <tbody>{(evError ? [] : live?.events ?? []).map(e => <tr key={e.id} className={e.behavior === "Suspected PortScan (candidate)" ? "live-alert" : ""}>
               <td>{fmtTime(e.created_at)}</td><td>{e.source_ip}:{e.source_port} → {e.destination_ip}:{e.destination_port}</td>
               <td>{e.predicted_class} · {(100 * e.confidence).toFixed(1)}%</td>
             </tr>)}{(!live?.events.length || evError) && <tr><td colSpan="3">{evError ? "Cannot refresh live predictions. Check the API connection." : "No live predictions received in the last 60 seconds. Start capture on the adapter carrying your traffic."}</td></tr>}</tbody></table></div>
           </section>
-          <section className="live-overview" aria-label="AI predicted attack flows">
-            <h2 className="warning">Attack predictions and scan candidates</h2>
-            <small>{attackFlows.length} AI attack predictions or exact behavioral port-scan flow matches in the last 60 seconds. AI labels are predictions; scan candidates are rule-based evidence for review.</small>
-            <div className="table-wrap"><table><thead><tr><th>Time</th><th>Connection</th><th>AI prediction</th><th>Detection evidence</th></tr></thead>
-            <tbody>{attackFlows.map(event => <tr key={event.id} className="live-alert">
+          <section className="live-overview" aria-label="AI predictions for review">
+            <h2>AI predictions · review signals</h2>
+            <small>{aiPredictions.length} non-Normal model predictions in the last 60 seconds. These are model classifications, not confirmed attacks.</small>
+            <div className="table-wrap"><table><thead><tr><th>Time</th><th>Connection</th><th>Model prediction</th><th>Evidence type</th></tr></thead>
+            <tbody>{aiPredictions.map(event => <tr key={event.id}>
               <td>{fmtTime(event.created_at)}</td>
               <td>{event.source_ip}:{event.source_port} → {event.destination_ip}:{event.destination_port}</td>
               <td>{event.predicted_class} · {(100 * event.confidence).toFixed(1)}%</td>
-              <td>{event.behavior === "Suspected PortScan (candidate)" ? event.behavior : "AI classified as non-Normal"}</td>
-            </tr>)}{attackFlows.length === 0 && <tr><td colSpan="4">No AI attack predictions or matched behavioral scan flows in the last 60 seconds.</td></tr>}</tbody></table></div>
+              <td>AI classification only</td>
+            </tr>)}{aiPredictions.length === 0 && <tr><td colSpan="4">No non-Normal AI predictions in the last 60 seconds.</td></tr>}</tbody></table></div>
+          </section>
+          <section className="live-overview" aria-label="Behavioral port scan evidence">
+            <h2>Behavioral scan candidates</h2>
+            <small>{scanCandidates.length} exact flow matches to the port-scan rule in the last 60 seconds. A suspected scan is evidence for investigation, not confirmation of malicious intent.</small>
+            <div className="table-wrap"><table><thead><tr><th>Time</th><th>Connection</th><th>AI prediction</th><th>Behavioral evidence</th></tr></thead>
+            <tbody>{scanCandidates.map(event => <tr key={event.id} className="live-alert">
+              <td>{fmtTime(event.created_at)}</td>
+              <td>{event.source_ip}:{event.source_port} → {event.destination_ip}:{event.destination_port}</td>
+              <td>{event.predicted_class} · {(100 * event.confidence).toFixed(1)}%</td>
+              <td>{event.behavior}</td>
+            </tr>)}{scanCandidates.length === 0 && <tr><td colSpan="4">No exact flow matches to a behavioral scan candidate in the last 60 seconds.</td></tr>}</tbody></table></div>
           </section>
           <details><summary>API connection and active model</summary>
           <div className="card" style={{ marginBottom: 16 }}>
@@ -648,9 +670,9 @@ export default function App() {
           <section hidden={activeNav !== "history"} aria-label="History view">
           <div className="stats-grid">
             <StatCard label="All Stored Predictions" value={stats?.total_events}  Ic={ActivityIcon} iconBg="#EFF6FF" iconColor="#3B82F6" valueColor="#1D4ED8" />
-            <StatCard label="Flagged Flows"  value={stats?.total_alerts}  Ic={AlertIcon}    iconBg="#FEF2F2" iconColor="#EF4444" valueColor="#B91C1C" />
+            <StatCard label="Non-Normal AI Predictions"  value={stats?.total_alerts}  Ic={AlertIcon}    iconBg="#FEF2F2" iconColor="#EF4444" valueColor="#B91C1C" />
             <StatCard label="Normal Traffic"    value={stats?.normal_events} Ic={CheckIcon}    iconBg="#F0FDF4" iconColor="#22C55E" valueColor="#15803D" />
-            <StatCard label="Observed Alert Rate" value={alertRate}            Ic={BarIcon}      iconBg="#F5F3FF" iconColor="#8B5CF6" valueColor="#6D28D9" />
+            <StatCard label="Non-Normal Prediction Rate" value={nonNormalPredictionRate}            Ic={BarIcon}      iconBg="#F5F3FF" iconColor="#8B5CF6" valueColor="#6D28D9" />
           </div>
           <div className="card" style={{ marginBottom: 16 }}>
             <h2 className="card-title">Historical Classification Distribution</h2>

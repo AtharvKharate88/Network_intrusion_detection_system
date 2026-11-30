@@ -40,7 +40,11 @@ class LiveFeedTests(unittest.TestCase):
         result = live_summary(self.db)
         self.assertEqual((result['total'], result['flagged']), (2, 1))
         self.assertEqual(result['events'][0]['flow_id'], 'capture-live-new-2')
-        self.assertEqual(result['status'], 'Suspicious activity detected')
+        self.assertEqual(result['status'], 'AI prediction signal observed')
+    def test_normal_predictions_do_not_claim_network_is_normal(self):
+        self.event('capture-live-normal-1', 0)
+        result = live_summary(self.db)
+        self.assertEqual(result['status'], 'Flows received; no non-Normal AI prediction or scan signal')
     def test_dataset_batch_persists_but_does_not_enter_live_feed(self):
         row = next(iter(FLOW_CASES.values()))
         payload = {name: float(row[name]) for name in FEATURES}

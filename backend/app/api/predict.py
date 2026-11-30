@@ -82,7 +82,7 @@ def predict(
     )
 
 
-from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.dialects.sqlite import insert
 from app.schemas.prediction import BatchPredictionRequest
 from app.services.predictor import predict_flows
 

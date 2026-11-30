@@ -27,7 +27,10 @@ def deliver(session, url, rows):
         return results
     except requests.HTTPError as exc:
         if exc.response.status_code not in (409, 422):
-            raise
+            detail = (exc.response.text or "").strip().replace("\n", " ")[:500]
+            raise RuntimeError(
+                f"Prediction API batch returned HTTP {exc.response.status_code}: {detail}"
+            ) from exc
     results = []
     for row in rows:
         try:

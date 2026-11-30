@@ -2,6 +2,8 @@
 
 A machine-learning-based Network Intrusion Detection System (NIDS) built around a FastAPI backend and a trained XGBoost multiclass classifier. The project currently focuses on flow-level network intrusion prediction using CIC-IDS2017-derived features and stores prediction events in PostgreSQL via SQLAlchemy.
 
+For the current dashboard capture controls and the exact separation between live traffic, dataset tests, and PCAP replay, see [Live traffic and recorded attack inputs](docs/LIVE_DATA_PATHS.md). Older model descriptions below describe the original training pipeline; `/api/model` is the active runtime contract.
+
 ## Table of contents
 
 - [Project status](#project-status)
@@ -37,7 +39,7 @@ A machine-learning-based Network Intrusion Detection System (NIDS) built around 
 | Event persistence | Implemented | Prediction and event records saved to `network_events` |
 | Training notebook | Implemented | The ML pipeline is in `ml/nids_training.ipynb` |
 | Frontend React app | Implemented | `frontend/` dashboard reads live API event data |
-| Real-time packet capture / live monitoring | Planned | Not implemented |
+| Real-time packet capture / live monitoring | Implemented | Dashboard-controlled TShark → CICFlowMeter → prediction API |
 | Automatic blocking / active mitigation | Planned | Not implemented |
 | Production deployment | Planned | Not implemented |
 
@@ -244,7 +246,7 @@ python -m venv backend\.venv
 python -m pip install --upgrade pip
 
 # Install runtime and ML dependencies
-python -m pip install fastapi uvicorn sqlalchemy pydantic python-dotenv psycopg xgboost joblib numpy pandas scikit-learn
+python -m pip install -r backend\requirements.txt
 ```
 
 If you are working from inside the `backend` directory, use:
@@ -292,7 +294,7 @@ From the backend directory:
 ```powershell
 cd "C:\path\to\NIDS\backend"
 .\.venv\Scripts\Activate.ps1
-uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
 ```
 
 Then open:
@@ -442,7 +444,7 @@ The repository currently contains no explicit pytest or unittest suite in the ch
 - The frontend is a demonstration dashboard, not a packet-capture UI; it polls persisted API data every five seconds.
 - The reported benchmark is a random held-out split and should not be presented as live or independent-network accuracy.
 - CIC-IDS2017 is class-imbalanced, and rare attack classes are statistically harder to model reliably.
-- The current implementation stores event records but does not perform live packet inspection, active blocking, or automated response actions.
+- Live packet capture and flow classification are available through the separate capture worker. Active blocking and automated response actions are not implemented.
 
 ## Security and responsible-use notes
 

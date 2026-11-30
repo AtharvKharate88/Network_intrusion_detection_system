@@ -9,35 +9,12 @@ from pathlib import Path
 from uuid import uuid4
 
 import requests
-from scapy.utils import RawPcapReader, RawPcapWriter
 
 from capture_to_api import (PortScanDetector, assess_scan, publish_assessment, send_behavioral_alert, FLOWMETER_DIR, ROOT, adapt_flow, build_flowmeter,
-                            extract_flows, fetch_model_contract, find_tshark,
+                            ethernet_input, extract_flows, fetch_model_contract, find_tshark,
                             submit_prediction, _optional_int, stop_process_tree)
 
 log = logging.getLogger("live_monitor")
-
-
-def ethernet_input(path):
-    with RawPcapReader(str(path)) as reader:
-        if reader.linktype == 1:
-            return path
-        if reader.linktype not in (0, 108):
-            raise ValueError(f"Unsupported capture link type {reader.linktype}")
-        output = path.with_suffix(".ethernet.pcap")
-        writer = RawPcapWriter(str(output), linktype=1, nano=reader.nano)
-        try:
-            writer.write_header(None)
-            for packet, stamp in reader:
-                family = packet[4] >> 4 if len(packet) > 4 else 0
-                if family not in (4, 6):
-                    continue
-                frame = bytes(12) + (b"\x08\x00" if family == 4 else b"\x86\xdd") + packet[4:]
-                writer.write_packet(frame, sec=stamp.sec, usec=stamp.usec,
-                                    wirelen=stamp.wirelen + 10)
-        finally:
-            writer.close()
-        return output
 
 
 def deliver(session, url, rows):
@@ -65,7 +42,7 @@ def process_flows(path, args, session, predictions):
     if path.stat().st_size <= 24:
         path.unlink()
         return
-    source = ethernet_input(path)
+    source = ethernet_input(path, path.parent)
     flows = extract_flows(source, path.parent, FLOWMETER_DIR, args.tshark, "512m")
     features = fetch_model_contract(args.api_url)["features"]
     sent = failed = flagged = 0
@@ -135,6 +112,7 @@ def main():
     parser.add_argument("--tshark")
     parser.add_argument("--interval", type=int, default=10)
     parser.add_argument("--run-seconds", type=int, help="Optional timed shutdown for verification")
+    parser.add_argument("--stop-file", type=Path, help="Stop and drain when this file exists")
     args = parser.parse_args()
     if args.interval < 1 or (args.run_seconds is not None and args.run_seconds < 1):
         parser.error("Durations must be positive")
@@ -174,7 +152,7 @@ def main():
                     log.exception("Window failed, retaining %s", path)
                     path.rename(path.with_suffix(".failed"))
         try:
-            while not stopping and time.monotonic() < deadline:
+            while not stopping and time.monotonic() < deadline and not (args.stop_file and args.stop_file.exists()):
                 if capture.poll() is not None:
                     raise RuntimeError(f"TShark exited with {capture.returncode}")
                 drain(False)

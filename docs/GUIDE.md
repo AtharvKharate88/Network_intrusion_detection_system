@@ -93,7 +93,7 @@ Run these commands from the repository root:
 python -m venv backend\.venv
 .\backend\.venv\Scripts\Activate.ps1
 python -m pip install --upgrade pip
-python -m pip install fastapi uvicorn sqlalchemy pydantic python-dotenv psycopg xgboost joblib numpy pandas scikit-learn requests
+python -m pip install -r backend\requirements.txt
 ```
 
 If PowerShell blocks script activation, run the following once for the current
@@ -131,9 +131,11 @@ The NIDS dashboard is an operator interface, not the test website that Laptop
 K will browse. For a simple, repeatable demonstration, host a small static
 website on Laptop B with Python's built-in HTTP server.
 
-On Laptop B, open a separate PowerShell window from the repository root:
+On Laptop B, open a separate PowerShell window and first move to the
+repository root:
 
 ```powershell
+Set-Location "C:\path\to\NIDS"
 New-Item -ItemType Directory -Force demo-site | Out-Null
 @'
 <!doctype html>
@@ -157,25 +159,25 @@ New-Item -ItemType Directory -Force demo-site | Out-Null
 </html>
 '@ | Set-Content demo-site\page-two.html
 
-Push-Location demo-site
-& ..\backend\.venv\Scripts\python.exe -m http.server 8080 --bind 0.0.0.0
+Push-Location (Join-Path (Get-Location) "demo-site")
+& (Join-Path (Get-Location).Path "..\backend\.venv\Scripts\python.exe") -m http.server 8081 --bind 0.0.0.0
 Pop-Location
 ```
 
 Keep this PowerShell window open. The website is now listening on every
-interface on Laptop B at TCP port `8080`. If Windows displays a firewall
+interface on Laptop B at TCP port `8081`. If Windows displays a firewall
 prompt, allow Python on the private network only.
 
 From Laptop K, open this address in a browser:
 
 ```text
-http://B_IP:8080
+http://B_IP:8081
 ```
 
 For example:
 
 ```text
-http://192.168.1.30:8080
+http://192.168.1.30:8081
 ```
 
 If the page does not load, verify the B IP address, the Windows Firewall rule,
@@ -189,6 +191,10 @@ Open PowerShell window 1 and run:
 
 ```powershell
 .\backend\.venv\Scripts\python.exe -m uvicorn app.main:app --app-dir backend --host 127.0.0.1 --port 8000 --reload
+
+> Always start Uvicorn through `backend\.venv\Scripts\python.exe -m`.
+> Running the bare `uvicorn` command can select a global Python installation
+> that does not contain the backend dependencies.
 ```
 
 Keep this window running. Check that the service is ready from another
@@ -326,6 +332,10 @@ Start the backend and the demonstration website on Laptop B, then capture for
   --tshark "C:\Program Files\Wireshark\tshark.exe" `
   --heap 2g
 ```
+
+The capture helper places the BPF filter after the interface argument. If
+TShark reports that it is trying to open `-f` as the capture device, update the
+repository copy of `tools\capture_to_api.py`; do not pass `-f` manually.
 
 The script:
 

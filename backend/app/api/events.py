@@ -4,7 +4,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.db.database import SessionLocal
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from sqlalchemy import func
 from app.db.models import NetworkEvent, BehavioralAlert
 from app.schemas.event import EventCreate, EventResponse
@@ -96,6 +96,9 @@ def event_stats(db: Session = Depends(get_db)):
 @router.get("/live")
 def live_summary(db: Session = Depends(get_db)):
     live = NetworkEvent.flow_id.startswith("capture-live-")
+    cutoff_date = datetime.now(timezone.utc) - timedelta(seconds=60)
+    last = db.scalar(select(func.max(NetworkEvent.created_at)).where(live))
+    live = live & (NetworkEvent.created_at >= cutoff_date)
     events = select(NetworkEvent).where(live).order_by(NetworkEvent.id.desc())
     newest = db.scalars(events.limit(20)).all()
     flagged = db.scalars(events.where(NetworkEvent.alert.is_(True)).limit(1)).first()
@@ -128,10 +131,13 @@ def live_summary(db: Session = Depends(get_db)):
         related = any(a.source_ip == event.source_ip and a.destination_ip == event.destination_ip
                       and event.destination_port in a.destination_ports for a in matches)
         rows.append({**EventResponse.model_validate(event).model_dump(),
+                     "created_at": event.created_at if event.created_at.tzinfo else event.created_at.replace(tzinfo=timezone.utc),
                      "behavior": "Suspected PortScan (candidate)" if related else
                                  "Suspected PortScan elsewhere in window" if matches else None})
     return {"status": "Suspicious activity detected" if recent >= cutoff else
                       "Network normal" if active else "Waiting for live traffic",
             "total": db.scalar(select(func.count()).select_from(NetworkEvent).where(live)),
             "flagged": db.scalar(select(func.count()).select_from(NetworkEvent).where(live, NetworkEvent.alert.is_(True))),
-            "latest": label, "events": rows}
+            "latest": label if recent >= cutoff else None,
+            "last_report_at": (last if last.tzinfo else last.replace(tzinfo=timezone.utc)) if last else None,
+            "window_seconds": 60, "events": rows}

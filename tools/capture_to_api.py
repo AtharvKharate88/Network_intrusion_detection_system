@@ -13,6 +13,7 @@ from pathlib import Path
 from datetime import datetime, timezone
 
 import requests
+from scapy.utils import RawPcapReader, RawPcapWriter
 from uuid import uuid4
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -97,6 +98,29 @@ def normalize_pcap(pcap: Path, output_dir: Path, tshark: str | None) -> Path:
     return normalized
 
 
+def ethernet_input(pcap: Path, output_dir: Path) -> Path:
+    """Adapt loopback captures for CICFlowMeter's Ethernet packet reader."""
+    with RawPcapReader(str(pcap)) as reader:
+        if reader.linktype == 1:
+            return pcap
+        if reader.linktype not in (0, 108):
+            raise ValueError(f"Unsupported capture link type {reader.linktype}")
+
+        output = output_dir / pcap.with_suffix(".ethernet.pcap").name
+        with RawPcapWriter(str(output), linktype=1, nano=reader.nano) as writer:
+            writer.write_header(None)
+            for packet, stamp in reader:
+                family = packet[4] >> 4 if len(packet) > 4 else 0
+                if family not in (4, 6):
+                    continue
+                ethertype = b"\x08\x00" if family == 4 else b"\x86\xdd"
+                frame = bytes(12) + ethertype + packet[4:]
+                writer.write_packet(
+                    frame, sec=stamp.sec, usec=stamp.usec, wirelen=stamp.wirelen + 10
+                )
+    return output
+
+
 def build_flowmeter(flowmeter_dir: Path) -> Path:
     target_dir = flowmeter_dir / "target"
     jars = sorted(target_dir.glob("CICFlowMeterV3-*.jar"))
@@ -172,7 +196,8 @@ def extract_flows(
     tshark: str | None,
     heap: str,
 ) -> Path:
-    pcap = normalize_pcap(pcap, output_dir, tshark)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    pcap = ethernet_input(normalize_pcap(pcap, output_dir, tshark), output_dir)
     jar = build_flowmeter(flowmeter_dir)
     native_candidates = sorted(flowmeter_dir.glob("jnetpcap/win/*"))
     native_dir = next(
@@ -181,7 +206,6 @@ def extract_flows(
     )
     if native_dir is None or not (native_dir / "jnetpcap.dll").is_file():
         raise FileNotFoundError("Bundled Windows jNetPcap native library was not found.")
-    output_dir.mkdir(parents=True, exist_ok=True)
     print(f"Extracting flows from {pcap.name} with CICFlowMeter...")
     subprocess.run(
         [

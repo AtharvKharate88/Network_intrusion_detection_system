@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { SAMPLES } from "./samples";
+import DemoPanel from "./DemoPanel";
+import LiveCapturePanel from "./LiveCapturePanel";
 
 const API_BASE = import.meta.env.VITE_API_URL || "http://127.0.0.1:8000";
 
@@ -11,7 +13,7 @@ function getGreeting() {
   return "Good Evening";
 }
 function fmtTime(iso) {
-  return new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  return new Date(/(?:Z|[+-]\d{2}:\d{2})$/.test(iso) ? iso : iso + "Z").toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
 function fmtDate(iso) {
   return new Date(iso).toLocaleDateString([], { month: "short", day: "numeric", year: "numeric" });
@@ -305,8 +307,14 @@ function RecentTable({ events, loading, error }) {
                 <td>{Number.isFinite(ev.confidence)
                   ? (ev.confidence * 100).toFixed(1) + "%"
                   : "-"}</td>
-                <td>{ev.flow_id.startsWith("capture-")
-                  ? "Capture"
+                <td>{ev.flow_id.startsWith("capture-live-")
+                  ? "Live capture"
+                  : ev.flow_id.startsWith("dataset-")
+                    ? "Recorded dataset"
+                  : ev.flow_id.startsWith("sample-")
+                    ? "Manual sample"
+                  : ev.flow_id.startsWith("capture-")
+                    ? "Capture / replay"
                   : ev.flow_id.startsWith("csv-flow-")
                     ? "CSV replay"
                     : "Manual / other"}</td>
@@ -513,38 +521,6 @@ function BehavioralAlerts() {
 }
 
 
-function ContextAssessments() {
-  const [items, setItems] = useState([]);
-  const [error, setError] = useState("");
-  useEffect(() => {
-    const controller = new AbortController();
-    async function refresh() {
-      try {
-        const response = await fetch(`${API_BASE}/api/context-assessments?limit=50`, {signal: controller.signal});
-        if (!response.ok) throw new Error("Context API unavailable");
-        setItems(await response.json()); setError("");
-      } catch (e) { if (!controller.signal.aborted) setError(e.message); }
-    }
-    refresh(); const timer = setInterval(refresh, 5000);
-    return () => { clearInterval(timer); controller.abort(); };
-  }, []);
-  return <div className="card" style={{marginTop:16}}>
-    <h2 className="card-title">Contextual incident assessments</h2>
-    <p>Suspected incidents, separate from raw AI flow predictions. Includes replay history.</p>
-    {error && <p>{error} (stored view may be stale)</p>}
-    {!items.length && !error && <p>No stored assessments.</p>}
-    {items.map(item => <div key={item.assessment_id} style={{marginTop:16}}>
-      <strong>Suspected {item.assessment}</strong>
-      <p>{item.behavioral_evidence.source_ip} → {item.behavioral_evidence.destination_ip}</p>
-      <p>Ports: {item.behavioral_evidence.destination_ports.join(", ")}</p>
-      <p>Session: {item.behavioral_evidence.session_id}</p>
-      <p>Raw AI candidates: {item.same_batch_ai_candidates.map(p => p.predicted_class).join(", ") || "None"}</p>
-      <p>AI type agreement: {item.same_batch_ai_candidates.length ? (item.ai_agrees_on_type ? "Yes" : "No") : "Unavailable"}</p>
-      <p className="sub-text">{item.association_scope}</p>
-    </div>)}
-  </div>;
-}
-
 export default function App() {
   const [activeNav, setActiveNav] = useState("dashboard");
   const [events, setEvents]       = useState([]);
@@ -606,22 +582,25 @@ export default function App() {
       <div className="main-area">
         <TopBar onNewPrediction={handleNewPrediction} />
         <div className="page-content">
+          <LiveCapturePanel api={API_BASE} />
+          <DemoPanel api={API_BASE} />
           <section className="live-overview" aria-label="Live network monitor">
             <h2 className={evError || !live ? "idle" : live.status === "Suspicious activity detected" ? "warning" : live.status === "Network normal" ? "normal" : "idle"} role="status">
               {evError ? "Live status unavailable" : live?.status ?? "Connecting to monitor"}
             </h2>
-            <small>Status covers the last 60 seconds of live reports</small>
+            <small>Rows and counts cover the last 60 seconds of received live predictions. Stored samples are excluded.</small>
             <div className="live-counts">
-              <span>Live flows <strong>{live?.total ?? "—"}</strong></span>
-              <span>AI flagged <strong>{live?.flagged ?? "—"}</strong></span>
+              <span>Live flows (60s) <strong>{live?.total ?? "—"}</strong></span>
+              <span>AI flagged (60s) <strong>{live?.flagged ?? "—"}</strong></span>
               <span>Latest alert <strong>{live?.latest ?? "—"}</strong></span>
             </div>
-            <h3>Live feed</h3>
-            <div className="table-wrap"><table><thead><tr><th>Time</th><th>Connection</th><th>AI prediction</th><th>Behavioral assessment</th></tr></thead>
-            <tbody>{live?.events.slice().sort((a, b) => Number(b.alert || !!b.behavior?.includes("(candidate)")) - Number(a.alert || !!a.behavior?.includes("(candidate)"))).map(e => <tr key={e.id} className={e.alert || e.behavior?.includes("(candidate)") ? "live-alert" : ""}>
+            <p>Last received: {live?.last_report_at ? new Date(live.last_report_at).toLocaleString() : "None"}</p>
+            <h3>Live feed · newest first</h3>
+            <div className="table-wrap"><table><thead><tr><th>Time</th><th>Connection</th><th>AI prediction</th></tr></thead>
+            <tbody>{(evError ? [] : live?.events ?? []).map(e => <tr key={e.id} className={e.alert || e.behavior?.includes("(candidate)") ? "live-alert" : ""}>
               <td>{fmtTime(e.created_at)}</td><td>{e.source_ip}:{e.source_port} → {e.destination_ip}:{e.destination_port}</td>
-              <td>{e.predicted_class} · {(100 * e.confidence).toFixed(1)}%</td><td>{e.behavior ?? "No reported assessment"}</td>
-            </tr>)}</tbody></table></div>
+              <td>{e.predicted_class} · {(100 * e.confidence).toFixed(1)}%</td>
+            </tr>)}{(!live?.events.length || evError) && <tr><td colSpan="3">{evError ? "Cannot refresh live predictions. Check the API connection." : "No live predictions received in the last 60 seconds. Start capture on the adapter carrying your traffic."}</td></tr>}</tbody></table></div>
           </section>
           <details><summary>Model details, manual predictions and historical events</summary>
           <div className="card" style={{ marginBottom: 16 }}>
@@ -671,7 +650,6 @@ export default function App() {
           </div>
           <RecentTable events={events} loading={evLoading} error={evError} />
           <BehavioralAlerts />
-          <ContextAssessments />
           </details>
         </div>
       </div>

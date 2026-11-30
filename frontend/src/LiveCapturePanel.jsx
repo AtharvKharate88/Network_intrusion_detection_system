@@ -14,7 +14,11 @@ export default function LiveCapturePanel({ api }) {
   }
   useEffect(() => {
     let active = true;
-    call("/api/demo/options").then(data => { if (active) setInterfaces(data.interfaces); })
+    call("/api/demo/options").then(data => {
+      if (!active) return;
+      setInterfaces(data.interfaces);
+      setAdapter(current => current || data.interfaces.find(line => /Wi-Fi|Wireless/i.test(line))?.split(".")[0] || data.interfaces.find(line => /Ethernet/i.test(line) && !/virtual|vEthernet/i.test(line))?.split(".")[0] || "");
+    })
       .catch(e => { if (active) setError(e.message); });
     const refresh = () => call("/api/capture").then(data => { if (active) setState(data); })
       .catch(e => { if (active) setError(e.message); });

@@ -1,6 +1,7 @@
 from fastapi import (
     APIRouter, Depends, HTTPException, Query
 )
+from datetime import timezone
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -45,6 +46,11 @@ def create_alert(
             detail="Behavioral alert already exists."
         )
 
+    # SQLite returns naive datetimes even for timezone=True columns.
+    if record.observed_at.tzinfo is None:
+        record.observed_at = record.observed_at.replace(tzinfo=timezone.utc)
+    if record.created_at and record.created_at.tzinfo is None:
+        record.created_at = record.created_at.replace(tzinfo=timezone.utc)
     return record
 
 
@@ -68,4 +74,10 @@ def list_alerts(
         BehavioralAlert.observed_at.desc()
     ).limit(limit)
 
-    return db.scalars(statement).all()
+    records = db.scalars(statement).all()
+    for record in records:
+        if record.observed_at.tzinfo is None:
+            record.observed_at = record.observed_at.replace(tzinfo=timezone.utc)
+        if record.created_at and record.created_at.tzinfo is None:
+            record.created_at = record.created_at.replace(tzinfo=timezone.utc)
+    return records

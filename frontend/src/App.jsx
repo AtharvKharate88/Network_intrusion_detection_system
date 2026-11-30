@@ -105,7 +105,6 @@ const NAV = [
   { id: "dashboard",   label: "Dashboard",   Ic: HomeIcon },
   { id: "predictions", label: "Predictions", Ic: BrainIcon },
   { id: "history",     label: "History",     Ic: ClockIcon },
-  { id: "settings",    label: "Settings",    Ic: GearIcon },
 ];
 
 function Sidebar({ active, onNav }) {
@@ -590,7 +589,7 @@ export default function App() {
         <div className="page-content">
           <h1 className="page-title">{NAV.find(item => item.id === activeNav).label}</h1>
           <section hidden={activeNav !== "dashboard"} aria-label="Dashboard view">
-          <button className="btn-sample" onClick={() => setActiveNav("settings")}>Configure live capture</button>
+          <LiveCapturePanel api={API_BASE} />
           <DemoPanel api={API_BASE} />
           <section className="live-overview" aria-label="Live network monitor">
             <h2 className={evError || !live ? "idle" : live.status === "Suspicious activity detected" ? "warning" : live.status === "Network normal" ? "normal" : "idle"} role="status">
@@ -610,9 +609,7 @@ export default function App() {
               <td>{e.predicted_class} · {(100 * e.confidence).toFixed(1)}%</td>
             </tr>)}{(!live?.events.length || evError) && <tr><td colSpan="3">{evError ? "Cannot refresh live predictions. Check the API connection." : "No live predictions received in the last 60 seconds. Start capture on the adapter carrying your traffic."}</td></tr>}</tbody></table></div>
           </section>
-          </section>
-          <section hidden={activeNav !== "settings"} aria-label="Settings view">
-          <LiveCapturePanel api={API_BASE} />
+          <details><summary>API connection and active model</summary>
           <div className="card" style={{ marginBottom: 16 }}>
             <h2 className="card-title">API connection</h2>
             <p>{API_BASE}</p>
@@ -632,6 +629,7 @@ export default function App() {
               Dashboard statistics include historical and replayed events.
             </p>
           </div>
+          </details>
           </section>
           <section hidden={activeNav !== "history"} aria-label="History view">
           <div className="stats-grid">

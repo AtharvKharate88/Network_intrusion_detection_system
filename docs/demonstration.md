@@ -496,7 +496,7 @@ Confirm that recent rows contain:
 - a predicted class and confidence.
 
 The existing API stores events in PostgreSQL through
-[predict.py](./backend/app/api/predict.py), and the dashboard reads them from
+[predict.py](../backend/app/api/predict.py), and the dashboard reads them from
 `/api/events` and `/api/events/stats`.
 
 ## 9. Start and verify the React dashboard on Laptop B

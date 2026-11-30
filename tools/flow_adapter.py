@@ -1,4 +1,4 @@
-﻿import math
+import math
 from typing import Literal
 
 # Python CICFlowMeter column -> CIC-IDS2017 model feature.
@@ -140,12 +140,12 @@ def adapt_flow(
     result = {}
 
     for feature in expected_features:
-        if feature not in FEATURE_MAP:
+        if feature not in FEATURE_MAP and feature not in row:
             raise ValueError(
                 f"No mapping defined for model feature: {feature}"
             )
 
-        source = FEATURE_MAP[feature]
+        source = FEATURE_MAP.get(feature, feature)
 
         candidates = (source, feature, *HEADER_ALIASES.get(feature, ()))
         raw_value = next(

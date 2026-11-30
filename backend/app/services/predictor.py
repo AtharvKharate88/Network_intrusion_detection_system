@@ -15,32 +15,32 @@ import xgboost as xgb
 BACKEND_DIR = Path(__file__).resolve().parents[2]
 ARTIFACT_DIR = BACKEND_DIR / "artifacts"
 
-MODEL_VERSION = os.getenv(
-    "NIDS_MODEL_VERSION", "v3.3"
-).strip().lower()
-
-if MODEL_VERSION == "v2":
-    MODEL_PATH = ARTIFACT_DIR / "nids_multiclass_v2.json"
-    METADATA_PATH = ARTIFACT_DIR / "nids_metadata_v2.json"
-
-elif MODEL_VERSION in ("v3.1", "v3.3"):
-    version_tag = MODEL_VERSION.replace(".", "_")
-    validation_dir = (
-        BACKEND_DIR.parent / "runtime" /
-        f"{version_tag}_validation"
+model_artifacts = {
+    "v2": (
+        ARTIFACT_DIR / "nids_multiclass_v2.json",
+        ARTIFACT_DIR / "nids_metadata_v2.json",
+    ),
+}
+for version in ("v3.1", "v3.3"):
+    version_tag = version.replace(".", "_")
+    validation_dir = BACKEND_DIR.parent / "runtime" / f"{version_tag}_validation"
+    model_artifacts[version] = (
+        validation_dir / f"nids_multiclass_{version_tag}.ubj",
+        validation_dir / f"nids_metadata_{version_tag}.json",
     )
 
-    MODEL_PATH = (
-        validation_dir / f"nids_multiclass_{version_tag}.ubj"
-    )
-    METADATA_PATH = (
-        validation_dir / f"nids_metadata_{version_tag}.json"
-    )
-
+requested_version = os.getenv("NIDS_MODEL_VERSION")
+if requested_version is None:
+    MODEL_VERSION = "v3.3" if all(path.is_file() for path in model_artifacts["v3.3"]) else "v2"
 else:
+    MODEL_VERSION = requested_version.strip().lower()
+
+if MODEL_VERSION not in model_artifacts:
     raise RuntimeError(
         f"Unsupported NIDS model version: {MODEL_VERSION}"
     )
+
+MODEL_PATH, METADATA_PATH = model_artifacts[MODEL_VERSION]
 
 
 # ============================================================
@@ -50,7 +50,8 @@ else:
 for path in (MODEL_PATH, METADATA_PATH):
     if not path.is_file():
         raise RuntimeError(
-            f"Missing model artifact: {path}"
+            f"Missing model artifact for {MODEL_VERSION}: {path}. "
+            "Install the required artifacts or set NIDS_MODEL_VERSION=v2 to use the bundled model."
         )
 
 with METADATA_PATH.open("r", encoding="utf-8") as file:

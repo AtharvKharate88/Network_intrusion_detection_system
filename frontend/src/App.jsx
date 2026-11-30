@@ -580,6 +580,9 @@ export default function App() {
   const alertRate = stats && stats.total_events > 0
     ? ((stats.total_alerts / stats.total_events) * 100).toFixed(1) + "%"
     : "—";
+  const attackFlows = (evError ? [] : live?.events ?? [])
+    .filter(event => event.predicted_class !== "Normal"
+      || event.behavior === "Suspected PortScan (candidate)");
 
   return (
     <div className="app-shell">
@@ -608,6 +611,17 @@ export default function App() {
               <td>{fmtTime(e.created_at)}</td><td>{e.source_ip}:{e.source_port} → {e.destination_ip}:{e.destination_port}</td>
               <td>{e.predicted_class} · {(100 * e.confidence).toFixed(1)}%</td>
             </tr>)}{(!live?.events.length || evError) && <tr><td colSpan="3">{evError ? "Cannot refresh live predictions. Check the API connection." : "No live predictions received in the last 60 seconds. Start capture on the adapter carrying your traffic."}</td></tr>}</tbody></table></div>
+          </section>
+          <section className="live-overview" aria-label="AI predicted attack flows">
+            <h2 className="warning">Attack predictions and scan candidates</h2>
+            <small>{attackFlows.length} AI attack predictions or exact behavioral port-scan flow matches in the last 60 seconds. AI labels are predictions; scan candidates are rule-based evidence for review.</small>
+            <div className="table-wrap"><table><thead><tr><th>Time</th><th>Connection</th><th>AI prediction</th><th>Detection evidence</th></tr></thead>
+            <tbody>{attackFlows.map(event => <tr key={event.id} className="live-alert">
+              <td>{fmtTime(event.created_at)}</td>
+              <td>{event.source_ip}:{event.source_port} → {event.destination_ip}:{event.destination_port}</td>
+              <td>{event.predicted_class} · {(100 * event.confidence).toFixed(1)}%</td>
+              <td>{event.behavior === "Suspected PortScan (candidate)" ? event.behavior : "AI classified as non-Normal"}</td>
+            </tr>)}{attackFlows.length === 0 && <tr><td colSpan="4">No AI attack predictions or matched behavioral scan flows in the last 60 seconds.</td></tr>}</tbody></table></div>
           </section>
           <details><summary>API connection and active model</summary>
           <div className="card" style={{ marginBottom: 16 }}>

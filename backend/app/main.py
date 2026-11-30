@@ -1,4 +1,6 @@
 from fastapi import FastAPI
+from contextlib import asynccontextmanager
+import asyncio
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.events import router as events_router
@@ -12,7 +14,17 @@ import app.db.models
 
 Base.metadata.create_all(bind=engine)
 
+@asynccontextmanager
+async def lifespan(app):
+    yield
+    from app.api.demo import shutdown as stop_lab
+    from app.api.capture import shutdown as stop_capture
+    stop_capture()
+    await asyncio.to_thread(stop_lab)
+
+
 app = FastAPI(
+    lifespan=lifespan,
     title="NIDS API",
     description="Network Intrusion Detection System",
     version="0.1.0",

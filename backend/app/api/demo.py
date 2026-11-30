@@ -1,4 +1,4 @@
-"""Dashboard-controlled HTTP test page and filtered packet observer."""
+"""Dashboard-controlled LAN lab with separate recorded-input compatibility."""
 import atexit
 import csv
 import ipaddress
@@ -9,6 +9,7 @@ import socket
 import subprocess
 import sys
 import threading
+import time
 from collections import deque
 from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -17,7 +18,7 @@ from urllib.parse import parse_qs
 from uuid import uuid4
 
 from fastapi import APIRouter, HTTPException, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.services.predictor import CLASS_NAMES, FEATURES
 from app.api.predict import predict
@@ -232,54 +233,56 @@ def options(request: Request):
 def status(request: Request):
     local_control(request)
     with lock:
-        return dict(url=f"http://{server.server_address[0]}:{server.server_port}/" if server else None,
-                    capturing=capture is not None and capture.poll() is None, packets=packets, results=list(rows))
+        if not server:
+            return dict(url=None, results=list(rows), runs=[])
+        lab = server.lab
+        for run in list(lab.runs.values())[-20:]:
+            if run.peers and time.monotonic() - run.last_query >= 5:
+                threading.Thread(target=run.refresh_predictions, daemon=True).start()
+        return dict(url=lab.origin + "/#key=" + lab.token,
+                    results=list(rows), runs=lab.summaries(),
+                    address=lab.address, port=server.server_port)
 
 
 class Setup(BaseModel):
     address: str
-    interface: int
+    port: int = Field(default=8080, ge=1024, le=65535)
 
 
 @router.post("/start")
 def start(setup: Setup, request: Request):
-    global server, capture, packets
+    global server
     local_control(request)
-    if setup.address not in addresses() or setup.interface < 1:
-        raise HTTPException(400, "Select a local address and capture adapter.")
+    if setup.address not in addresses():
+        raise HTTPException(400, "Select A's local Wi-Fi or Ethernet IPv4 address.")
     with lock:
         if server:
             return status(request)
+        from app.api.lab import HTTPServer, Lab, handler_type
         try:
-            site = ThreadingHTTPServer((setup.address, 0), DemoPage)
+            site = HTTPServer((setup.address, setup.port), handler_type(DemoPage))
             try:
-                proc = subprocess.Popen([TSHARK, "-n", "-l", "-i", str(setup.interface), "-f",
-                    f"host {setup.address} and tcp port {site.server_port}", "-T", "fields", "-e", "frame.number"],
-                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
-            except OSError:
+                site.lab = Lab(setup.address, f"http://{setup.address}:{site.server_port}")
+            except Exception:
                 site.server_close()
                 raise
         except OSError as exc:
-            raise HTTPException(503, f"Could not start the demo: {exc}") from exc
-        server, capture, packets = site, proc, 0
+            raise HTTPException(503, f"Could not bind the test page ({type(exc).__name__}). Choose a free port and a local address.") from exc
+        server = site
         rows.clear()
-        threading.Thread(target=site.serve_forever, daemon=True).start()
-        threading.Thread(target=observe, args=(proc,), daemon=True).start()
+        threading.Thread(target=site.serve_forever, kwargs={"poll_interval": .1}, daemon=True).start()
         return status(request)
 
 
 @atexit.register
 def shutdown():
-    global server, capture
+    global server
     with lock:
-        if server:
-            server.shutdown()
-            server.server_close()
-            server = None
-        if capture:
-            capture.terminate()
-            capture.wait(timeout=5)
-            capture = None
+        site, server = server, None
+    if site:
+        site.lab.close()
+        site.shutdown()
+        site.server_close()
 
 
 @router.post("/stop")

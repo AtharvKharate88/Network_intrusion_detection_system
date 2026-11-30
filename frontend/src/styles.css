@@ -499,3 +499,6 @@ tbody tr:hover td     { background: #F9FAFB; }
 .view-description { margin: 0 0 20px; color: #64748b; }
 .history-search { display: flex; gap: 12px; align-items: center; margin: 20px 0; flex-wrap: wrap; }
 .history-search input { padding: 10px 12px; border: 1px solid #cbd5e1; border-radius: 8px; min-width: 260px; }
+.lab-controls { display: flex; flex-wrap: wrap; gap: 14px; margin: 16px 0; }
+.lab-controls select,.lab-controls input,.pairing-link,.live-overview select { padding: 9px; border: 1px solid #cbd5e1; border-radius: 7px; font: inherit; max-width: 100%; }
+.pairing-link { display: block; width: 100%; margin: 10px 0; }

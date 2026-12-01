@@ -19,22 +19,22 @@ from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
 from sqlalchemy import and_, or_, select
-from app.db.database import SessionLocal
-from app.db.models import NetworkEvent
+from app.db.database import SessionLocal, database_error
+from app.db.models import NetworkEvent, VerificationRecord
 from app.services.predictor import CLASS_NAMES
 
 SCENARIOS = {
     'Normal': ('browser', 'Normal browsing and a successful test login'),
-    'BruteForce': ('browser', 'Repeated rejected test logins'),
+    'BruteForce': ('browser', 'One rejected and one accepted disposable-account login; not credential guessing'),
     'WebAttack': ('browser', 'Inert query probes; no SQL or script execution'),
-    'DoS': ('browser', 'Bounded HTTP load, not an availability guarantee'),
-    'Fuzzers': ('browser', 'Varying binary upload sizes'),
+    'DoS': ('browser', 'Five sequential application requests; not a DoS attack'),
+    'Fuzzers': ('browser', 'Valid and invalid JSON parser fixtures; not confirmed fuzzing'),
     'Analysis': ('browser', 'HTTP method and response inspection'),
-    'Reconnaissance': ('helper', 'Connect scan of six run-owned TCP listeners'),
-    'Backdoor': ('helper', 'Persistent mock command exchange; no commands executed'),
+    'Reconnaissance': ('helper', 'Reachability of six run-owned services; not reconnaissance ground truth'),
+    'Backdoor': ('helper', 'Inert TCP acknowledgement check; no command semantics'),
     'Exploits': ('helper', 'Oversized inert frames; no exploitation'),
     'Shellcode': ('helper', 'Inert binary transfer; no executable payload'),
-    'Worms': ('helper', 'Repeated connections to run-owned services; no propagation'),
+    'Worms': ('helper', 'Run-owned TCP reachability; no propagation or worm evidence'),
     'Generic': ('helper', 'Fixed-block UDP exchanges; no cryptographic attack'),
 }
 MAX_BODY = 256 * 1024
@@ -99,6 +99,8 @@ class Run:
         self.peers = set()
         self.requests = self.received_bytes = 0
         self.errors = []
+        self.application_evidence = []
+        self.authenticated = False
         self.state = 'running' if SCENARIOS[scenario][0] == 'browser' else 'queued'
         self.finished = None
         self.predictions = []
@@ -205,11 +207,14 @@ class Run:
             with self.lock:
                 changed = self.predictions != found
                 self.predictions = found
+                self.errors = [e for e in self.errors if not e.startswith('Prediction lookup failed:')]
+                if found and self.state == 'awaiting_capture':
+                    self.state = 'completed'
             if changed:
                 self.lab.journal(self)
         except Exception as exc:
             with self.lock:
-                message = f'Prediction lookup failed: {type(exc).__name__}'
+                message = 'Prediction lookup failed: ' + database_error(exc)['message']
                 if message not in self.errors:
                     self.errors.append(message)
         finally:
@@ -234,6 +239,12 @@ class Run:
                           capture='flows observed' if labels else 'not yet verified',
                           detection=detection, predictions=list(self.predictions),
                           helper_report=self.helper_report,
+                          application_evidence=list(self.application_evidence),
+                          same_machine=self.client == self.lab.address,
+                          model_supported=expected in CLASS_NAMES,
+                          verification_mode='live application verification' if expected == 'Normal' else 'safe security-control / transport verification',
+                          ground_truth='No attack ground truth: selected category is evaluation metadata only',
+                          persisted_event_count=len(self.predictions),
                           ports=[s.server_address[1] for s in self.services], udp_port=self.udp_port,
                           expired=self.finished is not None and (utcnow()-self.finished).total_seconds() > 120)
             if include_token:
@@ -253,6 +264,14 @@ class TargetHandler(BaseHTTPRequestHandler):
         pass
 
     def reply(self, code, data):
+        run = self.server.run
+        with run.lock:
+            if self.client_address[0] == run.client and self.command != 'OPTIONS':
+                run.application_evidence.append(dict(timestamp=utcnow().isoformat(), remote_address=self.client_address[0],
+                    source_port=self.client_address[1], destination_port=self.server.server_port,
+                    method=self.command, endpoint=urlsplit(self.path).path, response_status=code,
+                    outcome='accepted' if code < 400 else 'rejected'))
+                run.application_evidence = run.application_evidence[-256:]
         raw = json.dumps(data).encode()
         self.send_response(code)
         self.send_header('Content-Type', 'application/json')
@@ -287,6 +306,8 @@ class TargetHandler(BaseHTTPRequestHandler):
         path = urlsplit(self.path)
         if path.path == '/':
             return self.reply(200, {'status': 'online', 'service': 'NIDS test target'})
+        if path.path == '/profile':
+            return self.reply(200 if run.authenticated else 401, {'username': 'lab-user' if run.authenticated else None})
         if path.path == '/search':
             q = parse_qs(path.query).get('q', [''])[0][:256]
             with run.lab.db_lock:
@@ -311,6 +332,16 @@ class TargetHandler(BaseHTTPRequestHandler):
         run = self.server.run
         if not run.observe(self.client_address, self.server.server_port, len(body)):
             return self.reply(429, {'error': 'Run limit reached'})
+        if self.path == '/logout':
+            run.authenticated = False
+            return self.reply(200, {'authenticated': False})
+        if self.path == '/api/validate':
+            try:
+                value = json.loads(body)
+                valid = isinstance(value, dict) and isinstance(value.get('message'), str) and len(value['message']) <= 128
+            except (ValueError, UnicodeError):
+                valid = False
+            return self.reply(200 if valid else 422, {'valid': valid})
         if self.path == '/api/upload':
             return self.reply(200, {'received_bytes': len(body), 'parsed': True})
         if self.path == '/login':
@@ -322,6 +353,7 @@ class TargetHandler(BaseHTTPRequestHandler):
                     return self.reply(409, {'error': 'Run stopped'})
                 row = run.lab.db.execute('SELECT password_hash FROM users WHERE username=?', (username,)).fetchone()
             good = bool(row and hmac.compare_digest(row[0], run.lab.password_hash(password)))
+            run.authenticated = good
             return self.reply(200 if good else 401, {'authenticated': good})
         self.reply(404, {'error': 'Unknown test route'})
 
@@ -362,11 +394,13 @@ class Lab:
         self.address, self.origin = address, origin
         self.session_factory = session_factory
         self.token = secrets.token_urlsafe(32)
+        self.expires_at = utcnow() + timedelta(minutes=30)
         self.lock = threading.RLock()
         self.db_lock = threading.Lock()
         self.runs = {}
         self.used_ports = set()
         self.helpers = {}
+        self.revoked_clients = set()
         self.stop_event = threading.Event()
         self.password = secrets.token_urlsafe(12)
         self.salt = secrets.token_bytes(16)
@@ -385,6 +419,8 @@ class Lab:
         if scenario not in SCENARIOS:
             raise LabError('Unknown scenario')
         with self.lock:
+            if utcnow() >= self.expires_at:
+                raise LabError('Pairing expired. Restart the lab on A.', 403)
             if len(self.runs) >= 64:
                 raise LabError('Session limit reached. Stop and restart the test page.', 409)
             if any(not r.finished for r in self.runs.values()):
@@ -409,6 +445,9 @@ class Lab:
             for run in runs:
                 if not run.finished and time.monotonic() >= run.deadline:
                     run.finish('timed_out')
+                elif run.state == 'awaiting_capture' and run.finished and (utcnow()-run.finished).total_seconds() > 300:
+                    run.state = 'timed_out'
+                    self.journal(run)
 
     def journal(self, run):
         try:
@@ -416,9 +455,14 @@ class Lab:
                 self.journal_path.parent.mkdir(parents=True, exist_ok=True)
                 with self.journal_path.open('a', encoding='utf-8') as stream:
                     stream.write(json.dumps(run.view())+'\n')
-        except OSError:
+            with self.session_factory() as db:
+                db.merge(VerificationRecord(run_id=run.id, data=run.view(), updated_at=utcnow()))
+                db.commit()
+        except Exception:
             with run.lock:
-                run.errors.append('Could not persist verification journal')
+                message = 'Verification persistence unavailable; local journal may still contain evidence'
+                if message not in run.errors:
+                    run.errors.append(message)
 
     def summaries(self, client=None):
         with self.lock:
@@ -451,7 +495,9 @@ def handler_type(base_handler):
             self.reply(code, json.dumps(value), 'application/json')
 
         def authorized(self):
-            return hmac.compare_digest(self.headers.get('Authorization', ''), 'Bearer '+self.server.lab.token)
+            return (self.client_address[0] not in self.server.lab.revoked_clients
+                    and utcnow() < self.server.lab.expires_at and not self.server.lab.stop_event.is_set()
+                    and hmac.compare_digest(self.headers.get('Authorization', ''), 'Bearer '+self.server.lab.token))
 
         def do_GET(self):
             path = urlsplit(self.path)
@@ -464,8 +510,8 @@ def handler_type(base_handler):
             lab, client = self.server.lab, self.client_address[0]
             if path.path == '/config':
                 from app.api.demo import FLOW_CASES, CASES
-                return self.json_reply(200, dict(scenarios=[dict(name=k, mode=v[0], description=v[1], verified=False) for k,v in SCENARIOS.items()],
-                    classes=CLASS_NAMES, datasets=[dict(id=k, label=v['sample_label']) for k,v in FLOW_CASES.items()],
+                return self.json_reply(200, dict(scenarios=[dict(name=k, mode=v[0], description=v[1], verified=False, model_supported=k in CLASS_NAMES) for k,v in SCENARIOS.items()],
+                    classes=CLASS_NAMES, client=client, target=lab.address, same_machine=client == lab.address, expires_at=lab.expires_at.isoformat(), datasets=[dict(id=k, label=v['sample_label']) for k,v in FLOW_CASES.items()],
                     replays=list(CASES), username='lab-user', password=lab.password,
                     helper_connected=time.monotonic()-lab.helpers.get(client, 0)<8))
             if path.path == '/runs':
@@ -512,6 +558,12 @@ def handler_type(base_handler):
                 if not isinstance(data, dict):
                     raise LabError('Expected JSON object')
                 lab, client = self.server.lab, self.client_address[0]
+                if self.path == '/disconnect':
+                    for run in list(lab.runs.values()):
+                        if run.client == client:
+                            run.finish('cancelled')
+                    lab.revoked_clients.add(client)
+                    return self.json_reply(200, {'state': 'disconnected', 'message': 'Restart the lab on A to pair this client again.'})
                 if self.path == '/runs':
                     return self.json_reply(201, lab.create(data.get('scenario'), client).view(True))
                 if self.path in ('/finish', '/stop', '/helper/result'):

@@ -1,4 +1,9 @@
 import React, { useCallback, useEffect, useState } from "react";
+import { apiRequest } from "./api";
+
+function ShieldIcon() {
+  return <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" /></svg>;
+}
 
 export default function DemoPanel({ api }) {
   const [addresses, setAddresses] = useState([]);
@@ -8,13 +13,7 @@ export default function DemoPanel({ api }) {
   const [error, setError] = useState("");
   const [pending, setPending] = useState(false);
   const call = useCallback(async (path, init) => {
-    const response = await fetch(api + "/api/demo" + path, init);
-    const data = await response.json();
-    if (!response.ok) {
-      const detail = data.detail;
-      throw new Error(Array.isArray(detail) ? detail.map(item => `${item.loc?.slice(-1)[0] ?? "request"}: ${item.msg}`).join("; ") : detail || "Lab request failed");
-    }
-    return data;
+    return apiRequest(api, "/api/demo" + path, init);
   }, [api]);
   useEffect(() => {
     let active = true, refreshing = false;
@@ -27,7 +26,7 @@ export default function DemoPanel({ api }) {
     const refresh = async () => {
       if (refreshing) return;
       refreshing = true;
-      try { const data = await call(""); if (active) setState(data); }
+      try { const data = await call(""); if (active) { setState(data); setError(""); } }
       catch (e) { if (active) setError(e.message); }
       finally { refreshing = false; }
     };
@@ -44,22 +43,22 @@ export default function DemoPanel({ api }) {
     } catch (e) { setError(e.message); }
     finally { setPending(false); }
   }
-  return <section className="live-overview">
-    <h2>Laptop B test page</h2>
-    <p>Start capture above on A’s network adapter. Open the pairing link on B to run live scenarios or separately labelled dataset tests.</p>
+  return <section className="live-overview control-card test-page-card">
+    <div className="control-card-heading"><span className="control-icon lab-icon"><ShieldIcon /></span><div><p className="eyebrow">LAPTOP B · SAFE TEST TARGET</p><h2>Paired test page</h2></div></div>
+    <p className="control-description">Start capture on A, then launch the temporary target and open its one-time link on B.</p>
     {!state.url && <div className="lab-controls">
-      <label>A’s LAN IPv4 address <select value={address} onChange={e => setAddress(e.target.value)}>
+      <label className="field-label">A’s LAN IPv4 address <select value={address} onChange={e => setAddress(e.target.value)}>
         <option value="">Choose A’s Wi-Fi / Ethernet address</option>
         {addresses.map(ip => <option key={ip}>{ip}</option>)}
       </select></label>
-      <label>Page port <input type="number" min="1024" max="65535" value={port} onChange={e => setPort(e.target.value)} /></label>
-      <p>Use the address on the same network as B. 127.0.0.1 is only for a same-laptop check; virtual adapters may not be reachable from B.</p>
+      <label className="field-label">Page port <input type="number" min="1024" max="65535" value={port} onChange={e => setPort(e.target.value)} /></label>
+      <p className="panel-note">Use A’s address on the same private network as B. 127.0.0.1 only works for a same-laptop check.</p>
     </div>}
-    <button className="btn-primary" onClick={toggle} disabled={pending || (!state.url && !address)}>{pending ? "Working…" : state.url ? "Stop test page and runs" : "Start test page"}</button>
+    <button className={`btn-primary ${state.url ? "btn-stop" : ""}`} onClick={toggle} disabled={pending || (!state.url && !address)}>{pending ? "Working…" : state.url ? "Stop test page" : "Start test page"}</button>
     {state.url && <div>
-      <p><a href={state.url} target="_blank" rel="noreferrer">Open test page</a></p>
-      <label>Copy this entire pairing link to B <input className="pairing-link" readOnly value={state.url} onFocus={e => e.target.select()} /></label>
-      <p>HTTP tests run in B’s browser. For TCP/UDP tests, download and open the helper on B and paste this link. The page controls every test.</p>
+      <p className="pairing-open"><a href={state.url} target="_blank" rel="noreferrer">Open paired test page</a></p>
+      <label className="field-label">Pairing link for B <input className="pairing-link" readOnly value={state.url} onFocus={e => e.target.select()} /></label>
+      <p className="panel-note">Browser scenarios run on B. For TCP/UDP scenarios, open the helper on B and paste this link.</p>
     </div>}
     {error && <p role="alert">{error}</p>}
     {!!state.runs?.length && <div className="table-wrap"><table><thead><tr><th>Client</th><th>Live scenario</th><th>Service</th><th>Capture</th><th>Model label check · not validation</th></tr></thead><tbody>

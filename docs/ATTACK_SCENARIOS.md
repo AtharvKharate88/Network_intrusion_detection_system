@@ -1,3 +1,9 @@
+# Verification catalog — current interpretation
+
+The authoritative current modes and measured limits are in [VERIFICATION_RESULTS.md](VERIFICATION_RESULTS.md). All twelve cards run benign application/security-control or inert transport checks; none is a confirmed live attack. BruteForce performs one fixed rejected and one accepted disposable-account login. Fuzzers tests deterministic valid/invalid JSON. DoS makes five sequential requests. Helper connectivity and byte transfer do not establish reconnaissance, backdoors, worms, exploits, Generic attacks or executable shellcode. Independently labeled captures are required for class validation. Expected labels never enter inference.
+
+The following older descriptions are historical context and must not override these evidence requirements.
+
 # Attack classes and demonstration logic
 
 This guide explains what each class means in the model and what the current Laptop B demonstration actually sends. A class name is a label, not a command to launch a real attack. The live lab sends bounded, inert traffic only to temporary services owned by Laptop A. It does not exploit public targets, execute code, propagate, or perform an unbounded denial of service.
@@ -71,7 +77,7 @@ The bundled **Recorded PCAP replay** buttons run saved captures through this beh
 | --- | --- | --- |
 | **Recorded dataset test** | One saved feature row in `tests/fixtures/flows/demo-attack-flows.csv` | Direct model prediction. Its dataset label is shown alongside the model result; no packet is sent. |
 | **Recorded PCAP replay** | One saved `.pcapng` in `tests/fixtures/captures/` | Local behavioral scan-rule result; no live capture or model classification. |
-| **New Prediction** | A selected UI sample or pasted numeric flow JSON | Direct API/model prediction saved to history; no packet capture. |
+| **Predictions tab** | A selected UI sample or pasted numeric flow JSON | Direct API/model prediction saved to history; no packet capture. |
 | **Live scenario on B** | Actual bounded packets sent from B to A | Only an A NIC capture followed by flow extraction and a matching prediction counts as live model evidence. |
 
 For the exact startup, adapter selection, pairing steps, and result meanings, see [the Laptop A/B runbook](TWO_LAPTOP_DEMO.md). For observed setup failures, see [troubleshooting](TROUBLESHOOTING.md).

@@ -20,7 +20,7 @@ def run_job(job, target, cancelled):
     ports = job.get('ports', [])
     if job.get('target') != target or scenario not in ALLOWED or not 1 <= len(ports) <= 6:
         raise ValueError('Invalid paired job')
-    if any(type(p) is not int or not 1024 <= p <= 65535 for p in ports):
+    if any(type(p) is not int or not 20000 <= p < 20448 for p in ports):
         raise ValueError('Invalid test ports')
     deadline = time.monotonic() + 30
     sent = 0

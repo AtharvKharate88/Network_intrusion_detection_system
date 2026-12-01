@@ -1,7 +1,3 @@
-from sqlalchemy import text
-
-from app.db.database import DATABASE_PATH, engine
-
-with engine.connect() as connection:
-    result = connection.execute(text("SELECT 1"))
-    print(f"SQLite connection successful ({DATABASE_PATH}):", result.scalar_one())
+from app.db.database import database_health
+import app.db.models
+print(database_health())

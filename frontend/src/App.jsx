@@ -1,9 +1,10 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { SAMPLES } from "./samples";
+import { apiRequest, normalizeApiBase } from "./api";
 import DemoPanel from "./DemoPanel";
 import LiveCapturePanel from "./LiveCapturePanel";
 
-const API_BASE = import.meta.env.VITE_API_URL || "http://127.0.0.1:8000";
+const API_BASE = normalizeApiBase(import.meta.env.VITE_API_URL);
 
 /* ─── helpers ─────────────────────────────────────────────────────────────── */
 function getGreeting() {
@@ -44,14 +45,6 @@ function ClockIcon() {
     </svg>
   );
 }
-function GearIcon() {
-  return (
-    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-      <circle cx="12" cy="12" r="3" />
-      <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
-    </svg>
-  );
-}
 function ShieldIcon({ size = 18, color = "currentColor" }) {
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
@@ -82,14 +75,6 @@ function CheckIcon({ size = 18, color = "currentColor" }) {
     </svg>
   );
 }
-function PlusIcon() {
-  return (
-    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-      <line x1="12" y1="5" x2="12" y2="19" />
-      <line x1="5" y1="12" x2="19" y2="12" />
-    </svg>
-  );
-}
 function BarIcon({ size = 18, color = "currentColor" }) {
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
@@ -102,7 +87,7 @@ function BarIcon({ size = 18, color = "currentColor" }) {
 
 /* ─── sidebar ─────────────────────────────────────────────────────────────── */
 const NAV = [
-  { id: "dashboard",   label: "Dashboard",   Ic: HomeIcon },
+  { id: "dashboard",   label: "Overview",   Ic: HomeIcon },
   { id: "predictions", label: "Predictions", Ic: BrainIcon },
   { id: "history",     label: "History",     Ic: ClockIcon },
 ];
@@ -122,44 +107,53 @@ function Sidebar({ active, onNav }) {
         ))}
       </nav>
       <div className="sidebar-footer">
-        <span className="live-dot" />
-        <span>Dashboard</span>
+        <span className="sidebar-footer-mark" />
+        <span>Network defense console</span>
       </div>
     </aside>
   );
 }
 
+function MobileNav({ active, onNav }) {
+  return <nav className="mobile-nav" aria-label="Main navigation">
+    {NAV.map(({ id, label, Ic }) => <button key={id} className={`mobile-nav-item${active === id ? " nav-active" : ""}`} aria-current={active === id ? "page" : undefined} onClick={() => onNav(id)}>
+      <Ic /><span>{label}</span>
+    </button>)}
+  </nav>;
+}
+
 /* ─── topbar ──────────────────────────────────────────────────────────────── */
-function TopBar({ onNewPrediction }) {
+function TopBar({ apiLoading, apiError }) {
   const [now, setNow] = useState(new Date());
   useEffect(() => {
-    const t = setInterval(() => setNow(new Date()), 1000);
+    const t = setInterval(() => setNow(new Date()), 60000);
     return () => clearInterval(t);
   }, []);
   const dateStr = now.toLocaleDateString([], { weekday: "long", month: "long", day: "numeric", year: "numeric" });
-  const timeStr = now.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  const timeStr = now.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
   return (
     <header className="topbar">
       <div>
         <p className="greeting">{getGreeting()}, Admin 👋</p>
         <p className="topbar-date">{dateStr} · {timeStr}</p>
       </div>
-      <button className="btn-primary" onClick={onNewPrediction}>
-        <PlusIcon /> New Prediction
-      </button>
+      <div className={`connection-pill ${apiError ? "connection-error" : apiLoading ? "connection-loading" : "connection-ready"}`} role="status">
+        <span className="connection-dot" />
+        {apiError ? "API unavailable" : apiLoading ? "Connecting" : "API connected"}
+      </div>
     </header>
   );
 }
 
 /* ─── stat card ───────────────────────────────────────────────────────────── */
-function StatCard({ label, value, Ic, iconBg, iconColor, valueColor }) {
+function StatCard({ label, value, Ic, tone = "blue" }) {
   return (
-    <div className="stat-card">
-      <div className="stat-icon-wrap" style={{ background: iconBg }}>
-        <Ic size={18} color={iconColor} />
+    <div className={`stat-card tone-${tone}`}>
+      <div className="stat-icon-wrap">
+        <Ic size={18} />
       </div>
       <p className="stat-label">{label}</p>
-      <p className="stat-value" style={{ color: valueColor }}>{value ?? "—"}</p>
+      <p className="stat-value">{value ?? "—"}</p>
     </div>
   );
 }
@@ -192,16 +186,12 @@ function PredictionPanel({ onResult }) {
       return;
     }
     try {
-      const res = await fetch(`${API_BASE}/api/predict`, {
+      const data = await apiRequest(API_BASE, "/api/predict", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(parsed),
       });
-      if (!res.ok) {
-        const e = await res.json().catch(() => ({}));
-        throw new Error(Array.isArray(e.detail) ? e.detail.map(item => item.msg).join("; ") : e.detail || `Server error ${res.status}`);
-      }
-      onResult(await res.json());
+      onResult(data);
       setStatus("idle");
     } catch (e) {
       setStatus("error");
@@ -348,16 +338,7 @@ function BehavioralAlerts() {
       busy = true;
 
       try {
-        const res = await fetch(
-          `${API_BASE}/api/behavioral-alerts?limit=50`,
-          { signal: controller.signal }
-        );
-
-        if (!res.ok) {
-          throw new Error(`Behavioral API error: ${res.status}`);
-        }
-
-        const data = await res.json();
+        const data = await apiRequest(API_BASE, "/api/behavioral-alerts?limit=50", { signal: controller.signal });
 
         if (active) {
           setAlerts(data);
@@ -531,32 +512,33 @@ export default function App() {
   const [evLoading, setEvLoading] = useState(true);
   const [result, setResult]       = useState(null);
   const panelRef = useRef(null);
-  const [predictionFocus, setPredictionFocus] = useState(0);
   const [historyQuery, setHistoryQuery] = useState("");
 
   useEffect(() => {
     window.scrollTo({ top: 0, behavior: "instant" });
     if (activeNav === "predictions") panelRef.current?.querySelector("textarea")?.focus({ preventScroll: true });
-  }, [activeNav, predictionFocus]);
+  }, [activeNav]);
 
+  const fetchInFlight = useRef(false);
   const fetchData = useCallback(async () => {
+    if(fetchInFlight.current)return;
+    fetchInFlight.current=true;
     try {
-      const [evRes, stRes, modelRes, liveRes] = await Promise.all([
-        fetch(`${API_BASE}/api/events?limit=100`),
-        fetch(`${API_BASE}/api/events/stats`),
-        fetch(`${API_BASE}/api/model`),
-        fetch(`${API_BASE}/api/events/live`),
+      const [evData, stData, activeModel, liveData] = await Promise.all([
+        apiRequest(API_BASE, "/api/events?limit=100"),
+        apiRequest(API_BASE, "/api/events/stats"),
+        apiRequest(API_BASE, "/api/model"),
+        apiRequest(API_BASE, "/api/events/live"),
       ]);
-      if (!evRes.ok || !stRes.ok || !modelRes.ok || !liveRes.ok) throw new Error("API error");
-      const [evData, stData] = await Promise.all([evRes.json(), stRes.json()]);
-      setLive(await liveRes.json());
+      setLive(liveData);
       setEvents(evData);
       setStats(stData);
-      setModelInfo(await modelRes.json());
+      setModelInfo(activeModel);
       setEvError("");
     } catch (e) {
       setEvError(e.message || "Cannot reach the API.");
     } finally {
+      fetchInFlight.current=false;
       setEvLoading(false);
     }
   }, []);
@@ -566,11 +548,6 @@ export default function App() {
     const t = setInterval(fetchData, 5000);
     return () => clearInterval(t);
   }, [fetchData]);
-
-  function handleNewPrediction() {
-    setActiveNav("predictions");
-    setPredictionFocus(value => value + 1);
-  }
 
   function handleResult(data) {
     setResult(data);
@@ -599,116 +576,104 @@ export default function App() {
     <div className="app-shell">
       <Sidebar active={activeNav} onNav={setActiveNav} />
       <div className="main-area">
-        <TopBar onNewPrediction={handleNewPrediction} />
+        <TopBar apiLoading={evLoading} apiError={evError} />
+        <MobileNav active={activeNav} onNav={setActiveNav} />
         <div className="page-content">
           <h1 className="page-title">{NAV.find(item => item.id === activeNav).label}</h1>
-          <section hidden={activeNav !== "dashboard"} aria-label="Dashboard view">
-          <LiveCapturePanel api={API_BASE} />
-          <DemoPanel api={API_BASE} />
-          <section className="live-overview" aria-label="Live network monitor">
-            <h2 className={evError || !live ? "idle" : live.latest ? "warning" : "idle"} role="status">
-              {liveStatus}
-            </h2>
-            <small>These are recent flow predictions and behavioral signals, not confirmed attacks. Rows and counts cover the last 60 seconds; stored samples are excluded.</small>
-            <div className="live-counts">
-              <span>Live flows (60s) <strong>{live?.total ?? "—"}</strong></span>
-              <span>Non-Normal AI predictions (60s) <strong>{live?.flagged ?? "—"}</strong></span>
-              <span>Latest signal <strong>{live?.latest ?? "None"}</strong></span>
+          {activeNav === "dashboard" && <>
+            <section className="overview-hero">
+              <div>
+                <p className="eyebrow">NETWORK DETECTION · LIVE</p>
+                <h2>{liveStatus}</h2>
+                <p>Packet capture, flow extraction, model predictions, and event storage in one view.</p>
+              </div>
+              <div className="hero-model">
+                <span>ACTIVE MODEL</span>
+                <strong>{modelInfo?.model_version || "Loading"}</strong>
+                <small>{modelInfo ? `${modelInfo.feature_count} features · ${modelInfo.class_count} classes` : "Connecting to model service"}</small>
+              </div>
+            </section>
+
+            <div className="stats-grid">
+              <StatCard label="Live flows · 60 sec" value={live?.total} Ic={ActivityIcon} tone="blue" />
+              <StatCard label="AI non-Normal · 60 sec" value={live?.flagged} Ic={AlertIcon} tone="teal" />
+              <StatCard label="Latest live signal" value={live?.latest || "None"} Ic={ShieldIcon} tone="navy" />
+              <StatCard label="Stored predictions" value={stats?.total_events} Ic={BarIcon} tone="blue" />
             </div>
-            <p>Last received: {live?.last_report_at ? new Date(live.last_report_at).toLocaleString() : "None"}</p>
-            <h3>Live feed · newest first</h3>
-            <div className="table-wrap"><table><thead><tr><th>Time</th><th>Connection</th><th>AI prediction · uncalibrated score</th></tr></thead>
-            <tbody>{(evError ? [] : live?.events ?? []).map(e => <tr key={e.id} className={e.behavior === "Suspected PortScan (candidate)" ? "live-alert" : ""}>
-              <td>{fmtTime(e.created_at)}</td><td>{e.source_ip}:{e.source_port} → {e.destination_ip}:{e.destination_port}</td>
-              <td>{e.predicted_class} · {(100 * e.confidence).toFixed(1)}%</td>
-            </tr>)}{(!live?.events.length || evError) && <tr><td colSpan="3">{evError ? "Cannot refresh live predictions. Check the API connection." : "No live predictions received in the last 60 seconds. Start capture on the adapter carrying your traffic."}</td></tr>}</tbody></table></div>
-          </section>
-          <section className="live-overview" aria-label="AI predictions for review">
-            <h2>AI predictions · review signals</h2>
-            <small>{aiPredictions.length} non-Normal model predictions in the last 60 seconds. These are model classifications, not confirmed attacks.</small>
-            <div className="table-wrap"><table><thead><tr><th>Time</th><th>Connection</th><th>Model prediction</th><th>Evidence type</th></tr></thead>
-            <tbody>{aiPredictions.map(event => <tr key={event.id}>
-              <td>{fmtTime(event.created_at)}</td>
-              <td>{event.source_ip}:{event.source_port} → {event.destination_ip}:{event.destination_port}</td>
-              <td>{event.predicted_class} · {(100 * event.confidence).toFixed(1)}%</td>
-              <td>AI classification only</td>
-            </tr>)}{aiPredictions.length === 0 && <tr><td colSpan="4">No non-Normal AI predictions in the last 60 seconds.</td></tr>}</tbody></table></div>
-          </section>
-          <section className="live-overview" aria-label="Behavioral port scan evidence">
-            <h2>Behavioral scan candidates</h2>
-            <small>{scanCandidates.length} exact flow matches to the port-scan rule in the last 60 seconds. A suspected scan is evidence for investigation, not confirmation of malicious intent.</small>
-            <div className="table-wrap"><table><thead><tr><th>Time</th><th>Connection</th><th>AI prediction</th><th>Behavioral evidence</th></tr></thead>
-            <tbody>{scanCandidates.map(event => <tr key={event.id} className="live-alert">
-              <td>{fmtTime(event.created_at)}</td>
-              <td>{event.source_ip}:{event.source_port} → {event.destination_ip}:{event.destination_port}</td>
-              <td>{event.predicted_class} · {(100 * event.confidence).toFixed(1)}%</td>
-              <td>{event.behavior}</td>
-            </tr>)}{scanCandidates.length === 0 && <tr><td colSpan="4">No exact flow matches to a behavioral scan candidate in the last 60 seconds.</td></tr>}</tbody></table></div>
-          </section>
-          <details><summary>API connection and active model</summary>
-          <div className="card" style={{ marginBottom: 16 }}>
-            <h2 className="card-title">API connection</h2>
-            <p>{API_BASE}</p>
-            <p role="status">{evError ? `Connection error: ${evError}` : evLoading ? "Connecting…" : "Connected · dashboard refreshes every 5 seconds"}</p>
-            <button className="btn-sample" onClick={fetchData}>Check connection</button>
-          </div>
-          <div className="card" style={{ marginBottom: 16 }}>
-            <h2 className="card-title">Active Detection Model</h2>
-            <p>{modelInfo?.model_type ?? "Loading model..."}</p>
-            <p>{modelInfo?.model_version} | {modelInfo?.feature_count} features
-              | {modelInfo?.class_count} categories</p>
-            <p style={{ fontSize: 12, marginTop: 8 }}>
-              {modelInfo?.class_names?.join(" | ")}
-            </p>
-            <p style={{ fontSize: 12, marginTop: 8 }}>
-              Experimental model. Predictions are not confirmed attacks.
-              Dashboard statistics include historical and replayed events.
-            </p>
-          </div>
-          </details>
-          </section>
-          <section hidden={activeNav !== "history"} aria-label="History view">
-          <div className="stats-grid">
-            <StatCard label="All Stored Predictions" value={stats?.total_events}  Ic={ActivityIcon} iconBg="#EFF6FF" iconColor="#3B82F6" valueColor="#1D4ED8" />
-            <StatCard label="Non-Normal AI Predictions"  value={stats?.total_alerts}  Ic={AlertIcon}    iconBg="#FEF2F2" iconColor="#EF4444" valueColor="#B91C1C" />
-            <StatCard label="Normal Traffic"    value={stats?.normal_events} Ic={CheckIcon}    iconBg="#F0FDF4" iconColor="#22C55E" valueColor="#15803D" />
-            <StatCard label="Non-Normal Prediction Rate" value={nonNormalPredictionRate}            Ic={BarIcon}      iconBg="#F5F3FF" iconColor="#8B5CF6" valueColor="#6D28D9" />
-          </div>
-          <div className="card" style={{ marginBottom: 16 }}>
-            <h2 className="card-title">Historical Classification Distribution</h2>
-            {Object.entries(stats?.attack_distribution ?? {})
-              .sort((a, b) => b[1] - a[1])
-              .map(([category, count]) => (
-                <div key={category} style={{ marginTop: 10 }}>
-                  <div style={{ display: "flex", justifyContent: "space-between" }}>
-                    <span>{category}</span>
-                    <strong>{count}</strong>
-                  </div>
-                  <div style={{ background: "#E5E7EB", height: 7, borderRadius: 4 }}>
-                    <div style={{
-                      width: `${stats.total_events
-                        ? count / stats.total_events * 100 : 0}%`,
-                      background: category === "Normal" ? "#22C55E" : "#EF4444",
-                      height: 7,
-                      borderRadius: 4
-                    }} />
-                  </div>
-                </div>
-              ))}
-          </div>
-          <label className="history-search">Search latest 100 predictions
-            <input type="search" value={historyQuery} onChange={e => setHistoryQuery(e.target.value)} placeholder="Flow ID, class, or IP address" />
-          </label>
-          <RecentTable events={events.filter(event => [event.flow_id, event.predicted_class, event.source_ip, event.destination_ip].some(value => String(value ?? "").toLowerCase().includes(historyQuery.toLowerCase())))} loading={evLoading} error={evError} />
-          <BehavioralAlerts />
-          </section>
-          <section hidden={activeNav !== "predictions"} aria-label="Predictions view">
-          <p className="view-description">Submit a saved sample or your own flow features to the active model. Results are saved in History.</p>
-          <div className="two-col" ref={panelRef}>
-            <PredictionPanel onResult={handleResult} />
-            <ResultCard result={result} />
-          </div>
-          </section>
+
+            <div className="control-grid">
+              <LiveCapturePanel api={API_BASE} />
+              <DemoPanel api={API_BASE} />
+            </div>
+
+            <section className="live-overview feed-panel" aria-label="Live network monitor">
+              <div className="section-heading">
+                <div><p className="eyebrow">LAST 60 SECONDS</p><h2>Live flow feed</h2></div>
+                <span className={`status-chip ${evError ? "status-error" : "status-live"}`}><span className="connection-dot" />{evError ? "Connection issue" : "Auto refresh · 5 sec"}</span>
+              </div>
+              <p className="panel-note">These rows are captured flow predictions. Model labels are investigation signals, not confirmed attacks.</p>
+              <div className="table-wrap"><table><thead><tr><th>Time</th><th>Connection</th><th>AI prediction · score</th></tr></thead>
+              <tbody>{liveEvents.map(event => <tr key={event.id} className={event.predicted_class !== "Normal" ? "live-alert" : ""}>
+                <td>{fmtTime(event.created_at)}</td><td>{event.source_ip}:{event.source_port} → {event.destination_ip}:{event.destination_port}</td>
+                <td><span className={`badge ${event.predicted_class === "Normal" ? "badge-normal" : "badge-attack"}`}>{event.predicted_class}</span> · {(100 * event.confidence).toFixed(1)}%</td>
+              </tr>)}{liveEvents.length === 0 && <tr><td colSpan="3" className="td-empty">{evError ? "Cannot refresh live predictions. Check the backend status." : "No live predictions received yet. Start capture on the adapter carrying your traffic."}</td></tr>}</tbody></table></div>
+              <p className="feed-updated">Last live report: {live?.last_report_at ? new Date(live.last_report_at).toLocaleString() : "No reports received"}</p>
+            </section>
+
+            <div className="two-col signal-grid">
+              <section className="live-overview signal-panel" aria-label="AI attack predictions">
+                <div className="section-heading"><div><p className="eyebrow">MODEL SIGNALS</p><h2>AI flagged flows</h2></div><span className="count-pill">{aiPredictions.length}</span></div>
+                <p className="panel-note">Only non-Normal AI classifications appear here. Scores are uncalibrated.</p>
+                <div className="table-wrap"><table><thead><tr><th>Time</th><th>Connection</th><th>Prediction</th></tr></thead><tbody>
+                  {aiPredictions.map(event => <tr key={event.id}><td>{fmtTime(event.created_at)}</td><td>{event.source_ip}:{event.source_port} → {event.destination_ip}:{event.destination_port}</td><td><span className="badge badge-attack">{event.predicted_class}</span> · {(100 * event.confidence).toFixed(1)}%</td></tr>)}
+                  {aiPredictions.length === 0 && <tr><td colSpan="3" className="td-empty">No non-Normal model signals in this window.</td></tr>}
+                </tbody></table></div>
+              </section>
+              <section className="live-overview signal-panel" aria-label="Behavioral port scan evidence">
+                <div className="section-heading"><div><p className="eyebrow">TRAFFIC BEHAVIOR</p><h2>Scan candidates</h2></div><span className="count-pill count-teal">{scanCandidates.length}</span></div>
+                <p className="panel-note">Exact matches to the local port-scan rule. A candidate needs analyst review.</p>
+                <div className="table-wrap"><table><thead><tr><th>Time</th><th>Connection</th><th>Evidence</th></tr></thead><tbody>
+                  {scanCandidates.map(event => <tr key={event.id}><td>{fmtTime(event.created_at)}</td><td>{event.source_ip}:{event.source_port} → {event.destination_ip}:{event.destination_port}</td><td>{event.behavior}</td></tr>)}
+                  {scanCandidates.length === 0 && <tr><td colSpan="3" className="td-empty">No exact flow matches to a scan candidate.</td></tr>}
+                </tbody></table></div>
+              </section>
+            </div>
+
+            <details className="model-details"><summary>Connection and model details</summary>
+              <p>{evError ? `API error: ${evError}` : evLoading ? "Connecting to backend…" : `Backend connected · refreshes every 5 seconds · ${API_BASE || "same-origin API proxy"}`}</p>
+              <p>{modelInfo?.model_type || "Model loading"} · {modelInfo?.model_version || "—"} · {modelInfo?.feature_count ?? "—"} features · {modelInfo?.class_count ?? "—"} classes</p>
+              <p>{modelInfo?.class_names?.join(" · ")}</p>
+              <p>Predictions are experimental model outputs. They are not confirmed attacks.</p>
+            </details>
+          </>}
+
+          {activeNav === "history" && <>
+            <div className="stats-grid">
+              <StatCard label="Stored predictions" value={stats?.total_events} Ic={ActivityIcon} tone="blue" />
+              <StatCard label="AI non-Normal" value={stats?.attack_events ?? stats?.total_alerts} Ic={AlertIcon} tone="teal" />
+              <StatCard label="Normal traffic" value={stats?.normal_events} Ic={CheckIcon} tone="navy" />
+              <StatCard label="Non-Normal share" value={nonNormalPredictionRate} Ic={BarIcon} tone="blue" />
+            </div>
+            <div className="card distribution-card">
+              <div className="card-heading"><div><p className="eyebrow">ALL STORED EVENTS</p><h2 className="card-title">Prediction distribution</h2></div></div>
+              <div className="distribution-list">{Object.entries(stats?.attack_distribution ?? {}).sort((a, b) => b[1] - a[1]).map(([category, count]) => (
+                <div className="distribution-row" key={category}><div><span>{category}</span><strong>{count}</strong></div><div className="distribution-track"><span className={category === "Normal" ? "distribution-normal" : "distribution-attack"} style={{ width: `${stats?.total_events ? count / stats.total_events * 100 : 0}%` }} /></div></div>
+              ))}{!Object.keys(stats?.attack_distribution ?? {}).length && <p className="empty-note">No stored predictions yet.</p>}</div>
+            </div>
+            <label className="history-search">Search recent predictions
+              <input type="search" value={historyQuery} onChange={event => setHistoryQuery(event.target.value)} placeholder="Flow ID, class, or IP address" />
+            </label>
+            <RecentTable events={events.filter(event => [event.flow_id, event.predicted_class, event.source_ip, event.destination_ip].some(value => String(value ?? "").toLowerCase().includes(historyQuery.toLowerCase())))} loading={evLoading} error={evError} />
+            <BehavioralAlerts />
+          </>}
+
+          {activeNav === "predictions" && <>
+            <p className="view-description">Send a feature row to the active model. Each successful result is saved in History with its source marked as a manual prediction.</p>
+            <div className="two-col prediction-layout" ref={panelRef}>
+              <PredictionPanel onResult={handleResult} />
+              <ResultCard result={result} />
+            </div>
+          </>}
         </div>
       </div>
     </div>

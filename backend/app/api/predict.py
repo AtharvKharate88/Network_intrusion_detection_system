@@ -10,7 +10,15 @@ from app.schemas.prediction import (
     PredictionRequest,
     PredictionResponse,
 )
-from app.services.predictor import FEATURES, predict_flow
+from app.services.predictor import FEATURES, MODEL_VERSION, predict_flow
+import hashlib
+import json
+
+def evidence(row):
+    return {"model_version": MODEL_VERSION,
+            "feature_contract": hashlib.sha256(json.dumps(FEATURES).encode()).hexdigest(),
+            "features": {name: row[name] for name in FEATURES},
+            **{key: row.get(key) for key in ("provenance", "capture_session_id", "capture_window_id", "protocol", "packet_count")}}
 
 router = APIRouter(prefix="/api/predict", tags=["Prediction"])
 
@@ -52,6 +60,7 @@ def predict(
         source_port=request_data.get("source_port"),
         destination_port=request_data.get("destination_port"),
         alert=result["alert"],
+        **evidence(request_data),
     )
 
 
@@ -68,7 +77,7 @@ def predict(
         if existing is None or any(
             getattr(existing, field) != getattr(db_event, field)
             for field in ("source_ip", "destination_ip", "source_port",
-                          "destination_port", "predicted_class", "alert")
+                          "destination_port", "predicted_class", "alert", "features", "model_version", "provenance", "capture_window_id", "capture_session_id", "protocol", "packet_count", "feature_contract")
         ) or abs(existing.confidence - result["confidence"]) > 1e-6:
             raise HTTPException(status_code=409, detail="Conflicting flow_id") from exc
         # An identical stored result can acknowledge a retried request.
@@ -82,7 +91,7 @@ def predict(
     )
 
 
-from sqlalchemy.dialects.sqlite import insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from app.schemas.prediction import BatchPredictionRequest
 from app.services.predictor import predict_flows
 
@@ -101,9 +110,10 @@ def predict_batch(request: BatchPredictionRequest, db: Session = Depends(get_db)
             if event[key] is not None:
                 event[key] = str(event[key])
         event.update({k: result[k] for k in ("predicted_class", "confidence", "alert")})
+        event.update(evidence(row))
         events.append(event)
     try:
-        db.execute(insert(NetworkEvent).values(events).on_conflict_do_nothing(index_elements=["flow_id"]))
+        db.execute(sqlite_insert(NetworkEvent).values(events).on_conflict_do_nothing(index_elements=["flow_id"]))
         stored = {e.flow_id: e for e in db.scalars(select(NetworkEvent).where(NetworkEvent.flow_id.in_([e["flow_id"] for e in events])))}
         for event in events:
             existing = stored.get(event["flow_id"])
@@ -111,6 +121,9 @@ def predict_batch(request: BatchPredictionRequest, db: Session = Depends(get_db)
                 raise HTTPException(status_code=409, detail="Conflicting flow_id")
         db.commit()
     except Exception:
+        db.rollback()
+        raise
+    except HTTPException:
         db.rollback()
         raise
     return [PredictionResponse(flow_id=row["flow_id"], **{k: result[k] for k in ("predicted_class", "confidence", "alert", "model_status")}) for row, result in zip(rows, results)]

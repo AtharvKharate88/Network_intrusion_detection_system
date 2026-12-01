@@ -20,9 +20,8 @@ ROOT = Path(__file__).resolve().parent.parent
 FLOWMETER_DIR = ROOT / "tools" / "CICFlowMeter-master"
 DEFAULT_OUTPUT_DIR = ROOT / "runtime" / "captures"
 sys.path.insert(0, str(ROOT))
-from tools.flow_adapter import adapt_flow
+from tools.flow_adapter import adapt_flow, flow_rows
 from tools.scan_detector import PortScanDetector
-from tools.context_assessment import assess_scan
 
 
 def find_tshark(explicit_path: str | None) -> str:
@@ -206,6 +205,8 @@ def extract_flows(
     )
     if native_dir is None or not (native_dir / "jnetpcap.dll").is_file():
         raise FileNotFoundError("Bundled Windows jNetPcap native library was not found.")
+    import tempfile
+    staging = Path(tempfile.mkdtemp(prefix="extract-", dir=output_dir))
     print(f"Extracting flows from {pcap.name} with CICFlowMeter...")
     subprocess.run(
         [
@@ -216,14 +217,17 @@ def extract_flows(
             str(jar.resolve()),
             "cic.cs.unb.ca.ifm.Cmd",
             str(pcap.resolve()),
-            str(output_dir.resolve()),
+            str(staging.resolve()),
         ],
         cwd=flowmeter_dir,
-        check=True,
+        check=True, timeout=120,
     )
     flow_csv = output_dir / f"{pcap.name}_Flow.csv"
-    if not flow_csv.is_file():
-        raise RuntimeError(f"CICFlowMeter did not create the expected CSV: {flow_csv}")
+    staged_csv = staging / flow_csv.name
+    if not staged_csv.is_file():
+        raise RuntimeError("CICFlowMeter did not create the expected CSV; extraction evidence retained")
+    staged_csv.replace(flow_csv)
+    staging.rmdir()
     return flow_csv
 
 
@@ -261,13 +265,14 @@ def submit_prediction(session, api_url, payload):
         time.sleep(0.5)
 
 
-def send_predictions(flow_csv: Path, api_url: str, predictions=None) -> None:
+def send_predictions(flow_csv: Path, api_url: str) -> None:
     contract = fetch_model_contract(api_url)
     features = contract["features"]
     print(f"Sending extracted flows to {api_url}...")
     succeeded = 0
     failed = 0
-    run_id = uuid4().hex
+    import hashlib
+    run_id = hashlib.sha256(flow_csv.read_bytes()).hexdigest()[:24]
     journal = flow_csv.with_name(flow_csv.name + f".{run_id}.failed.jsonl")
     def failure(index, payload, exc):
         nonlocal failed
@@ -287,21 +292,20 @@ def send_predictions(flow_csv: Path, api_url: str, predictions=None) -> None:
             for index, payload in batch:
                 failure(index, payload, exc)
             raise RuntimeError("Batch submission failed; original CSV retained") from exc
-        for (_, payload), result in zip(batch, results):
-            if predictions is not None:
-                predictions.append({**{k: payload[k] for k in ("flow_id", "source_ip", "destination_ip", "source_port", "destination_port")}, "predicted_class": result["predicted_class"], "confidence": result["confidence"], "model_version": contract["model_version"]})
         succeeded += len(batch)
         print(f"[OK] Submitted {len(batch)} flows; total {succeeded}")
         batch.clear()
 
     with requests.Session() as session, flow_csv.open(newline="", encoding="utf-8-sig") as file:
         batch = []
-        for index, row in enumerate(csv.DictReader(file), start=1):
+        for index, row in enumerate(flow_rows(file), start=1):
             try:
-                payload = dict(flow_id=f"capture-{run_id}-{index:04d}",
+                payload = dict(flow_id=f"capture-{run_id}-{index:04d}", provenance="replay",
                     source_ip=row.get("src_ip") or row.get("Src IP"),
                     destination_ip=row.get("dst_ip") or row.get("Dst IP"),
                     source_port=_optional_int(row.get("src_port") or row.get("Src Port")),
+                    protocol=_optional_int(row.get("Protocol") or row.get("protocol")),
+                    capture_window_id=flow_csv.name[:150],
                     destination_port=_optional_int(row.get("dst_port") or row.get("Dst Port")),
                     **adapt_flow(row, features, time_unit="microseconds"))
             except (ValueError, RuntimeError) as exc:
@@ -352,28 +356,11 @@ def process_capture(
     heap: str,
     api_url: str,
     no_send: bool,
-    predictions=None,
 ) -> None:
     flow_csv = extract_flows(pcap, output_dir, flowmeter_dir, tshark, heap)
     print(f"Flow CSV: {flow_csv}")
     if not no_send:
-        send_predictions(flow_csv, api_url, predictions)
-
-
-
-def publish_assessment(assessment, api_url, output_dir, no_send):
-    from uuid import uuid5, NAMESPACE_URL
-    alert = assessment['behavioral_evidence']
-    identity = '|'.join(str(alert[k]) for k in ('session_id', 'source_ip', 'destination_ip', 'timestamp'))
-    assessment['assessment_id'] = 'context-' + uuid5(NAMESPACE_URL, identity).hex
-    with (output_dir / 'context_assessments.jsonl').open('a', encoding='utf-8') as log:
-        log.write(json.dumps(assessment) + '\n')
-    if not no_send:
-        try:
-            with requests.Session() as session:
-                submit_prediction(session, api_url.rsplit('/', 1)[0] + '/context-assessments', assessment)
-        except requests.RequestException as exc:
-            print(f'[ERROR] Context submission failed; retained locally: {exc}')
+        send_predictions(flow_csv, api_url)
 
 
 def send_behavioral_alert(alert, api_url):
@@ -451,7 +438,6 @@ def monitoring_worker(args, session_dir):
                 continue
 
             scan_alerts = []
-            predictions = []
             try:
                 scan_alerts = scan_detector.process_pcap(pcap)
 
@@ -497,17 +483,12 @@ def monitoring_worker(args, session_dir):
                     args.heap,
                     args.api_url,
                     args.no_send,
-                    predictions,
                 )
             except Exception as exc:
                 failed_batches.add(pcap)
                 print(f"[ERROR] Batch processing failed: {exc}")
                 print(f"[INFO] Original capture retained: {pcap}")
 
-            for alert in scan_alerts:
-                assessment = assess_scan(alert, predictions)
-                publish_assessment(assessment, args.api_url, session_dir, args.no_send)
-                print(f"[ASSESSMENT] Suspected PortScan | AI candidates: {len(assessment['same_batch_ai_candidates'])} | AI type agreement: {assessment['ai_agrees_on_type']}")
             processed.add(pcap)
             record(pcap, "failed" if pcap in failed_batches else "processed")
 
@@ -683,16 +664,13 @@ def main() -> None:
 
     output_dir.mkdir(parents=True, exist_ok=True)
     alerts = PortScanDetector().process_pcap(pcap)
-    predictions = []
     session_id = 'validation-replay-' + uuid4().hex[:12]
     for alert in alerts:
         alert.update(capture_file=pcap.name, session_id=session_id)
-    try:
-        process_capture(pcap, output_dir, args.flowmeter_dir.resolve(), args.tshark,
-                        args.heap, args.api_url, args.no_send, predictions)
-    finally:
-        for alert in alerts:
-            publish_assessment(assess_scan(alert, predictions), args.api_url, output_dir, args.no_send)
+        if not args.no_send:
+            send_behavioral_alert(alert, args.api_url)
+    process_capture(pcap, output_dir, args.flowmeter_dir.resolve(), args.tshark,
+                    args.heap, args.api_url, args.no_send)
 
 
 if __name__ == "__main__":

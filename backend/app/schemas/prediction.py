@@ -1,5 +1,6 @@
 
 import math
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, IPvAnyAddress, model_validator
 
@@ -12,6 +13,12 @@ class PredictionRequest(BaseModel):
     destination_ip: IPvAnyAddress | None = None
     source_port: int | None = Field(default=None, ge=0, le=65535)
     destination_port: int | None = Field(default=None, ge=0, le=65535)
+
+    provenance: Literal["live", "replay", "dataset", "synthetic", "unknown"] = "unknown"
+    capture_session_id: str | None = Field(default=None, max_length=100)
+    capture_window_id: str | None = Field(default=None, max_length=150)
+    protocol: int | None = Field(default=None, ge=0, le=255)
+    packet_count: int | None = Field(default=None, ge=0)
 
     @model_validator(mode="after")
     def validate_model_features(self):

@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -16,6 +16,9 @@ def get_db():
     db = SessionLocal()
     try:
         yield db
+    except Exception:
+        db.rollback()
+        raise
     finally:
         db.close()
 
@@ -49,6 +52,11 @@ def create_event(
 @router.get("", response_model=list[EventResponse])
 def list_events(
     limit: int = Query(default=50, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    provenance: str | None = None,
+    order: str = Query(default="newest", pattern="^(newest|oldest|confidence)$"),
+    hours: int = Query(default=0, ge=0, le=8760),
+    search: str | None = Query(default=None, max_length=100),
     predicted_class: str | None = Query(default=None, min_length=1),
     alert: bool | None = None,
     source_ip: str | None = Query(default=None, min_length=1),
@@ -57,9 +65,17 @@ def list_events(
 ):
     statement = (
         select(NetworkEvent)
-        .order_by(NetworkEvent.created_at.desc())
-        .limit(limit)
+        .order_by(NetworkEvent.created_at.asc() if order == "oldest" else NetworkEvent.confidence.desc() if order == "confidence" else NetworkEvent.created_at.desc(), NetworkEvent.id.desc())
+        .limit(limit).offset(offset)
     )
+    if hours:
+        statement = statement.where(NetworkEvent.created_at >= datetime.now(timezone.utc)-timedelta(hours=hours))
+    if provenance:
+        statement = statement.where(NetworkEvent.provenance == provenance)
+    if search:
+        from sqlalchemy import or_
+        statement = statement.where(or_(*[column.contains(search, autoescape=True) for column in
+            (NetworkEvent.flow_id, NetworkEvent.source_ip, NetworkEvent.destination_ip, NetworkEvent.predicted_class)]))
     if predicted_class:
         statement = statement.where(
             NetworkEvent.predicted_class == predicted_class
@@ -78,20 +94,12 @@ def list_events(
 def event_stats(db: Session = Depends(get_db)):
     """Return dashboard aggregates from persisted events."""
 
-    events = db.scalars(select(NetworkEvent)).all()
-    distribution: dict[str, int] = {}
-    for event in events:
-        distribution[event.predicted_class] = (
-            distribution.get(event.predicted_class, 0) + 1
-        )
-
-    return {
-        "total_events": len(events),
-        "total_alerts": sum(event.alert for event in events),
-        "attack_events": sum(event.predicted_class != "Normal" for event in events),
-        "normal_events": sum(event.predicted_class == "Normal" for event in events),
-        "attack_distribution": distribution,
-    }
+    distribution = dict(db.execute(select(NetworkEvent.predicted_class, func.count()).group_by(NetworkEvent.predicted_class)).all())
+    total = sum(distribution.values())
+    return {"total_events": total,
+            "total_alerts": db.scalar(select(func.count()).select_from(NetworkEvent).where(NetworkEvent.alert.is_(True))),
+            "attack_events": total - distribution.get("Normal", 0),
+            "normal_events": distribution.get("Normal", 0), "attack_distribution": distribution}
 
 @router.get("/live")
 def live_summary(db: Session = Depends(get_db)):
@@ -134,10 +142,56 @@ def live_summary(db: Session = Depends(get_db)):
                      "created_at": event.created_at if event.created_at.tzinfo else event.created_at.replace(tzinfo=timezone.utc),
                      "behavior": "Suspected PortScan (candidate)" if related else
                                  "Suspected PortScan elsewhere in window" if matches else None})
-    return {"status": "Suspicious activity detected" if recent >= cutoff else
-                      "Network normal" if active else "Waiting for live traffic",
+    status = (
+        "AI prediction signal observed"
+        if recent >= cutoff and label and label.endswith("(AI)")
+        else "Behavioral scan signal observed"
+        if recent >= cutoff
+        else "Flows received; no non-Normal AI prediction or scan signal"
+        if active
+        else "Waiting for live traffic"
+    )
+    return {"status": status,
             "total": db.scalar(select(func.count()).select_from(NetworkEvent).where(live)),
             "flagged": db.scalar(select(func.count()).select_from(NetworkEvent).where(live, NetworkEvent.alert.is_(True))),
             "latest": label if recent >= cutoff else None,
             "last_report_at": (last if last.tzinfo else last.replace(tzinfo=timezone.utc)) if last else None,
             "window_seconds": 60, "events": rows}
+
+
+@router.get("/quality")
+def quality(db: Session = Depends(get_db)):
+    condition = NetworkEvent.predicted_class == "Reconnaissance"
+    def grouped(column):
+        return [{"value": value, "count": count} for value, count in db.execute(
+            select(column, func.count()).where(condition).group_by(column).order_by(func.count().desc()).limit(50))]
+    from app.services.predictor import model_info
+    return {"active_model": model_info(), "by_source": grouped(NetworkEvent.source_ip), "by_destination": grouped(NetworkEvent.destination_ip),
+            "by_model": grouped(NetworkEvent.model_version), "by_provenance": grouped(NetworkEvent.provenance),
+            "by_review": grouped(NetworkEvent.review_status),
+            "limitation": "Analyst review is not verified training ground truth. Unlabelled traffic has no measured false-positive rate."}
+
+
+@router.get("/{event_id}")
+def event_detail(event_id: int, db: Session = Depends(get_db)):
+    event = db.get(NetworkEvent, event_id)
+    if event is None:
+        raise HTTPException(404, "Event not found")
+    return {**EventResponse.model_validate(event).model_dump(), "features": event.features, "feature_contract": event.feature_contract}
+
+
+from pydantic import BaseModel
+from typing import Literal
+class Review(BaseModel):
+    status: Literal["unreviewed", "confirmed_suspicious", "reviewed_benign", "inconclusive"]
+
+@router.patch("/{event_id}/review")
+def review(event_id: int, body: Review, request: Request, db: Session = Depends(get_db)):
+    from app.api.demo import local_control
+    local_control(request)
+    event = db.get(NetworkEvent, event_id)
+    if event is None:
+        raise HTTPException(404, "Event not found")
+    event.review_status = body.status
+    db.commit()
+    return {"id": event.id, "review_status": event.review_status}

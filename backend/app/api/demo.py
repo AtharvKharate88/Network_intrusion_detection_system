@@ -188,6 +188,7 @@ class DemoPage(BaseHTTPRequestHandler):
                 else:
                     payload = {feature: float(row[feature]) for feature in FEATURES}
                     payload["flow_id"] = f"dataset-{case}-{uuid4().hex}"
+                    payload["provenance"] = "dataset"
                     with SessionLocal() as db:
                         prediction = predict(PredictionRequest(**payload), db).model_dump()
                     result = (

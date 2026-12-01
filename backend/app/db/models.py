@@ -60,6 +60,17 @@ class NetworkEvent(Base):
         index=True,
     )
 
+    model_version: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    feature_contract: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    provenance: Mapped[str | None] = mapped_column(String(30), nullable=True, index=True)
+    capture_session_id: Mapped[str | None] = mapped_column(String(100), nullable=True, index=True)
+    capture_window_id: Mapped[str | None] = mapped_column(String(150), nullable=True, index=True)
+    protocol: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    packet_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    features: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    review_status: Mapped[str | None] = mapped_column(String(40), nullable=True)
+
+
 class BehavioralAlert(Base):
     __tablename__ = "behavioral_alerts"
 
@@ -96,8 +107,15 @@ class BehavioralAlert(Base):
     )
 
 
-class ContextAssessment(Base):
-    __tablename__ = "context_assessments"
-    assessment_id: Mapped[str] = mapped_column(String(100), primary_key=True)
+class VerificationRecord(Base):
+    __tablename__ = "verification_runs"
+    run_id: Mapped[str] = mapped_column(String(100), primary_key=True)
     data: Mapped[dict] = mapped_column(JSON)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), index=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class CaptureWindow(Base):
+    __tablename__ = "capture_windows"
+    window_id: Mapped[str] = mapped_column(String(150), primary_key=True)
+    data: Mapped[dict] = mapped_column(JSON)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

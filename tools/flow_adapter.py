@@ -176,3 +176,17 @@ def adapt_flow(
         result[feature] = value
 
     return result
+
+
+def flow_rows(stream):
+    """Reject ambiguous headers before DictReader can silently discard values."""
+    import csv
+    reader = csv.DictReader(stream)
+    names = [name.strip() for name in (reader.fieldnames or [])]
+    if not names or len(names) != len(set(names)):
+        raise ValueError("Missing or duplicate CSV headers")
+    reader.fieldnames = names
+    for row in reader:
+        if None in row:
+            raise ValueError("CSV row has more values than headers")
+        yield row

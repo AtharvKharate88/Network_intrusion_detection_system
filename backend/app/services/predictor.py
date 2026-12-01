@@ -29,11 +29,8 @@ for version in ("v3.1", "v3.3"):
         validation_dir / f"nids_metadata_{version_tag}.json",
     )
 
-requested_version = os.getenv("NIDS_MODEL_VERSION")
-if requested_version is None:
-    MODEL_VERSION = "v3.3" if all(path.is_file() for path in model_artifacts["v3.3"]) else "v2"
-else:
-    MODEL_VERSION = requested_version.strip().lower()
+from app.config import settings
+MODEL_VERSION = settings.model_version
 
 if MODEL_VERSION not in model_artifacts:
     raise RuntimeError(
@@ -66,6 +63,7 @@ REMOVED_FEATURES = metadata.get("removed_features", [])
 # LOAD MODEL ONCE
 # ============================================================
 
+ARTIFACT_SHA256 = __import__("hashlib").sha256(MODEL_PATH.read_bytes()).hexdigest()
 model = xgb.Booster()
 model.load_model(str(MODEL_PATH))
 
@@ -216,6 +214,8 @@ def model_info() -> dict[str, Any]:
     """Return the immutable model contract used by the API and dashboard."""
 
     return {
+        "artifact_sha256": ARTIFACT_SHA256,
+        "recorded_evaluation": metadata.get("evaluation", []),
         "model_type": metadata["model_type"],
         "model_version": metadata["model_version"],
         "architecture": metadata["architecture"],

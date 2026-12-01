@@ -23,7 +23,7 @@ Start the frontend in a second window:
 npm.cmd --prefix frontend run dev -- --host 127.0.0.1
 ```
 
-Open the URL Vite prints on A (usually <http://127.0.0.1:5173>; it may choose `5174` when `5173` is occupied). The Dashboard contains both **Live network capture** and **Laptop B test page** controls; there is no Settings tab.
+Open the URL Vite prints on A (usually <http://127.0.0.1:5173>; it may choose `5174` when `5173` is occupied). The **Overview** page contains both **Live packet capture** and **Paired test page** controls; there is no Settings tab.
 
 ## Start capture before the test
 
@@ -68,3 +68,24 @@ Dataset and saved-PCAP buttons are explicitly separate controls. A recorded data
 2. Stop the paired test page on A. This ends the pairing session and closes its temporary services.
 3. Stop live capture on A and wait for the worker to finish draining queued windows.
 4. Close the frontend and backend terminals when done. Keep failed PCAP windows/logs if diagnosing a capture failure; do not share the pairing URL publicly.
+
+
+## Current acceptance procedure (2026-12-01)
+
+1. On A, install the backend and frontend dependencies, Wireshark/TShark with Npcap, Java/Maven, and the existing `.venv-flow` dependencies. The application persists predictions in `backend/nids.db` (SQLite); no cloud database configuration is needed.
+2. Stop any old FastAPI processes listening on port `8000` and start one backend from the repository root:
+
+   ```powershell
+   .\backend\.venv\Scripts\python.exe -m uvicorn app.main:app --app-dir backend --host 127.0.0.1 --port 8000
+   ```
+
+3. In another terminal, start the frontend with `npm.cmd --prefix frontend run dev`. Open the URL Vite prints. The frontend uses Vite's `/api` proxy to the local backend.
+4. Verify `http://127.0.0.1:8000/api/health` reports `healthy`, `backend: sqlite`, and a database path. Check `/api/model` for the expected model contract.
+5. In Overview, select A's physical Wi-Fi/Ethernet adapter connected to B, then start capture. Avoid loopback, VPN, and virtual adapters for a separate-laptop run. Confirm the worker is running.
+6. In the paired test-page card, select A's private IPv4 address and start the page. Allow only the page port and bounded run-service range TCP/UDP `20000–20447` on A's private firewall profile. Keep the NIDS API bound to localhost.
+7. B opens the full pairing link. Confirm that the client address shown on the paired page belongs to B and differs from A. Pairing expires after 30 minutes.
+8. Run one bounded scenario from B. Check its observed client, target, port and time against the live feed on A. The run is capture-verified only after a matching persisted flow prediction appears. The model label remains an experimental output, not ground truth.
+9. Stop the scenario, stop the paired page, then stop capture and allow final-window drain. Review the capture log and `capture_windows` / `verification_runs` data if a flow is missing.
+10. Repeat for desired scenarios. Dataset and saved-PCAP results remain separate from a new B-to-A live run. Record class mismatches; do not treat a request count as proof of packet capture or detection.
+
+Same-machine tests and previously recorded physical Wi-Fi capture do not replace a fresh two-device acceptance run. Physical Laptop B verification remains pending until the steps above are performed with distinct devices.
